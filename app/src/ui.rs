@@ -355,7 +355,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         return h + 38.0 + body_h + 46.0;
     }
     if s.active_tab == 4 {
-        return h + 464.0;
+        return h + 422.0;
     }
     if s.picker_open {
         return h + 32.0 + 26.0 + 10.0 * 23.0 + 14.0;
@@ -479,11 +479,11 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let set_ui_p = RectF { x: fw - pad - 28.0 * sc, y: body_top + 132.0 * sc, width: 20.0 * sc, height: 20.0 * sc };
     let set_ui_m = RectF { x: set_ui_p.x - 62.0 * sc, y: body_top + 132.0 * sc, width: 20.0 * sc, height: 20.0 * sc };
     let set_tabs_only = RectF { x: fw - pad - 42.0 * sc, y: body_top + 170.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
-    let set_hotkey_ui = RectF { x: fw - pad - 42.0 * sc, y: body_top + 206.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
-    let set_hotkey_pause = RectF { x: fw - pad - 42.0 * sc, y: body_top + 242.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
-    let set_hotkey_hide = RectF { x: fw - pad - 42.0 * sc, y: body_top + 278.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
-    let set_engine_mode = RectF { x: fw - pad - 42.0 * sc, y: body_top + 314.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
-    let set_sf_path = RectF { x: fw - pad - 42.0 * sc, y: body_top + 350.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
+    let set_hotkey_ui = RectF { x: fw - pad - 80.0 * sc, y: body_top + 204.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
+    let set_hotkey_pause = RectF { x: fw - pad - 80.0 * sc, y: body_top + 240.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
+    let set_hotkey_hide = RectF { x: fw - pad - 80.0 * sc, y: body_top + 276.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
+    let set_engine_mode = RectF { x: fw - pad - 42.0 * sc, y: body_top + 313.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
+    let set_sf_path = RectF { x: fw - pad - 72.0 * sc, y: body_top + 348.0 * sc, width: 64.0 * sc, height: 20.0 * sc };
     let set_reset = RectF { x: pad, y: fh - 34.0 * sc, width: fw - pad * 2.0, height: 24.0 * sc };
 
     HitBoxes {
@@ -513,22 +513,16 @@ pub fn in_rect(r: &RectF, x: f32, y: f32) -> bool {
 pub fn hotkey_label(code: u8) -> String {
     match code {
         0x2D => "Insert".into(),
-        0x77 => "F8".into(),
-        0x78 => "F9".into(),
-        0x79 => "F10".into(),
+        0x2E => "Delete".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "PgUp".into(),
+        0x22 => "PgDn".into(),
         0x70..=0x87 => format!("F{}", code - 0x6F),
-        0x30..=0x39 => format!("{}", code - 0x2F),
+        0x30..=0x39 => format!("{}", code - 0x30),
         0x41..=0x5A => format!("{}", code as char),
         c => format!("0x{:02X}", c),
     }
-}
-
-fn hotkey_index(code: u8) -> usize {
-    match code { 0x2D | 0x77 => 0, 0x78 => 1, 0x79 => 2, _ => 3 }
-}
-
-fn hit_of(code: u8) -> Hit {
-    match code { 0x2D | 0x77 => Hit::SetHotkeyUi, 0x78 => Hit::SetHotkeyPause, 0x79 => Hit::SetHotkeyHide, _ => Hit::None }
 }
 
 pub struct Surface {
@@ -1352,43 +1346,53 @@ pub unsafe fn render_panel(
                 let st_kx = if s.supported_tabs_only { b.set_tabs_only.x + b.set_tabs_only.width - 15.0 * sc } else { b.set_tabs_only.x + 3.0 * sc };
                 fill_circle(g, C_TEXT_W, st_kx, b.set_tabs_only.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
 
-                // Customizable hotkey toggles (click to rebind)
-                for (code, lbl, rc, row_y) in [
-                    (s.hotkey_ui, "Toggle UI", b.set_hotkey_ui, body_top + 198.0 * sc),
-                    (s.hotkey_pause, "Pause", b.set_hotkey_pause, body_top + 234.0 * sc),
-                    (s.hotkey_hide, "Panic Hide", b.set_hotkey_hide, body_top + 270.0 * sc),
+                // Customizable hotkey toggles (click to rebind; Esc cancels)
+                for (idx, code, lbl, rc, hit, row_y) in [
+                    (0usize, s.hotkey_ui, "Toggle UI", b.set_hotkey_ui, Hit::SetHotkeyUi, body_top + 198.0 * sc),
+                    (1usize, s.hotkey_pause, "Pause", b.set_hotkey_pause, Hit::SetHotkeyPause, body_top + 234.0 * sc),
+                    (2usize, s.hotkey_hide, "Panic Hide", b.set_hotkey_hide, Hit::SetHotkeyHide, body_top + 270.0 * sc),
                 ] {
+                    let pending = s.bind_pending == idx;
                     fill_rr(g, th.card, pad, row_y, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
                     stroke_rr(g, th.border, 1.0, pad, row_y, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
                     text(g, lbl, 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, row_y, 120.0 * sc, 32.0 * sc, 0);
-                    text(g, &hotkey_label(code), 9.8 * sc * tx_scale, true, th.accent_hi, pad + 136.0 * sc, row_y, 96.0 * sc, 32.0 * sc, 0);
-                    fill_rr(g, th.btn, rc.x, rc.y, rc.width, rc.height, 9.0 * sc);
-                    stroke_rr(g, if hover == hit_of(code) { th.accent } else { th.border }, 1.0, rc.x, rc.y, rc.width, rc.height, 9.0 * sc);
-                    if hover == hit_of(code) && s.bind_pending == hotkey_index(code) {
-                        text(g, "Press key...", 8.4 * sc, true, th.accent_hi, rc.x, rc.y, rc.width, rc.height, 1);
+                    fill_rr(g, if pending { th.on_bg } else if hover == hit { th.btn_hov } else { th.btn }, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
+                    stroke_rr(g, if pending || hover == hit { th.accent } else { th.border }, 1.0, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
+                    if pending {
+                        text(g, "Press key\u{2026}", 8.4 * sc, true, th.accent_hi, rc.x, rc.y, rc.width, rc.height, 1);
                     } else {
-                        text(g, &hotkey_label(code), 9.8 * sc * tx_scale, true, th.text_m, rc.x, rc.y, rc.width, rc.height, 1);
+                        text(g, &hotkey_label(code), 9.2 * sc * tx_scale, true, th.accent_hi, rc.x, rc.y, rc.width, rc.height, 1);
                     }
                 }
 
                 // Engine selector
-                let y0 = body_top + 318.0 * sc;
+                let y0 = body_top + 306.0 * sc;
                 let on = s.engine_mode == "stockfish";
                 fill_rr(g, th.card, pad, y0, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
                 stroke_rr(g, th.border, 1.0, pad, y0, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
-                text(g, "Engine", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, y0, 180.0 * sc, 32.0 * sc, 0);
+                text(g, "Engine", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, y0, 120.0 * sc, 32.0 * sc, 0);
+                text(g, if on { "Stockfish" } else { "Built-in" }, 9.0 * sc * tx_scale, true, if on { th.accent_hi } else { th.text_m }, b.set_engine_mode.x - 74.0 * sc, y0, 68.0 * sc, 32.0 * sc, 2);
                 fill_rr(g, if on { th.accent } else { th.track }, b.set_engine_mode.x, b.set_engine_mode.y, b.set_engine_mode.width, b.set_engine_mode.height, 9.0 * sc);
-                fill_circle(g, C_TEXT_W, b.set_engine_mode.x + b.set_engine_mode.width - 15.0 * sc, b.set_engine_mode.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
-                if on { fill_circle(g, C_TEXT_W, b.set_engine_mode.x + 3.0 * sc, b.set_engine_mode.y + 3.0 * sc, 12.0 * sc, 12.0 * sc); }
+                let eng_kx = if on { b.set_engine_mode.x + b.set_engine_mode.width - 15.0 * sc } else { b.set_engine_mode.x + 3.0 * sc };
+                fill_circle(g, C_TEXT_W, eng_kx, b.set_engine_mode.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
 
                 // Stockfish path (only relevant in stockfish mode)
-                let path_y = body_top + 354.0 * sc;
+                let path_y = body_top + 342.0 * sc;
+                let sf_lbl = if s.stockfish_path.trim().is_empty() {
+                    "Not set"
+                } else {
+                    std::path::Path::new(&s.stockfish_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Path set")
+                };
                 fill_rr(g, th.card, pad, path_y, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
                 stroke_rr(g, th.border, 1.0, pad, path_y, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
-                text(g, "Stockfish Path", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, path_y, 180.0 * sc, 32.0 * sc, 0);
+                text(g, "Stockfish Path", 9.6 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, path_y + 2.0 * sc, b.set_sf_path.x - pad - 14.0 * sc, 15.0 * sc, 0);
+                text(g, sf_lbl, 8.2 * sc, false, th.text_m, pad + 9.0 * sc, path_y + 16.0 * sc, b.set_sf_path.x - pad - 14.0 * sc, 13.0 * sc, 0);
                 fill_rr(g, if hover == Hit::SetStockfishPath { th.btn_hov } else { th.btn }, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 4.0 * sc);
-                text(g, "Select\u{2026}", 9.4 * sc, true, th.text_s, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 1);
-                text(g, &if s.stockfish_path.trim().is_empty() { "Not set".into() } else { "Path set".into() }, 8.6 * sc, false, th.text_m, pad + 10.0 * sc, path_y + 17.0 * sc, fw - pad * 2.0, 14.0 * sc, 0);
+                stroke_rr(g, if hover == Hit::SetStockfishPath { th.accent } else { th.border }, 1.0, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 4.0 * sc);
+                text(g, "Select\u{2026}", 9.0 * sc, true, th.text_s, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 1);
 
                 // Reset Settings
                 fill_rr(g, if hover == Hit::SetReset { th.btn_hov } else { th.btn }, b.set_reset.x, b.set_reset.y, b.set_reset.width, b.set_reset.height, 5.0 * sc);

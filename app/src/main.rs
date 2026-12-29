@@ -53,11 +53,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use chess::{Color, Line, Move, PieceKind, Position};
-use openings::Category;
-use ui::{Arrow, Badge, ClassCounts, Hit, Row, Surface, UiState};
-use updater::UpdateResult;
-use win::*;
+use crate::chess::{self, Color, Line, Move, PieceKind, Position};
+use crate::discord;
+use crate::engine;
+use crate::mods;
+use crate::openings::{self, Category};
+use crate::settings;
+use crate::theme;
+use crate::ui::{self, Arrow, Badge, ClassCounts, Hit, Row, Surface, UiState};
+use crate::updater::{self, UpdateResult};
+use crate::win::*;
 
 const PORT: u16 = 47821;
 const EXT_ID: &str = "acjimjgicjhodpccndppppppbhonhloj";
@@ -70,6 +75,28 @@ fn tunnel_token() -> &'static str {
         let t = unsafe { GetTickCount64() } ^ ((std::process::id() as u64) << 32);
         format!("{t:016x}")
     })
+}
+
+fn write_tunnel_token(token: &str) {
+    let Ok(local) = std::env::var("LOCALAPPDATA") else { return; };
+    let dir = std::path::PathBuf::from(local).join("UnChess");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("tunnel.token"), format!("{token}\n"));
+}
+
+fn request_target(head: &str) -> Option<&str> {
+    let mut parts = head.lines().next()?.split_whitespace();
+    let _method = parts.next()?;
+    parts.next()
+}
+
+fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == key { return Some(v); }
+    }
+    None
 }
 
 fn tunnel_json(value: &str) -> String {
@@ -414,12 +441,14 @@ fn handle_payload(body: &str) -> Option<String> {
         let age = if last == 0 { -1i64 } else { now.saturating_sub(last) as i64 };
         let st = app().lock().unwrap();
         let th_name = if !st.state.custom_theme_path.is_empty() { "Custom" } else { theme::get(st.state.theme_idx).name };
+        let best_move = st.state.rows.first().map(|r| r.mv.as_str()).unwrap_or("");
         return Some(format!(
-            "{{\"version\":\"{}\",\"theme\":\"{}\",\"discord_rpc\":{},\"depth\":{},\"human_elo\":{},\"dom_age_ms\":{},\"tab_active\":{},\"visible\":{},\"browser_fg\":{},\"site\":\"{}\",\"fen\":\"{}\",\"rows\":{},\"arrows\":{},\"status\":\"{}\"}}",
-            updater::CURRENT_VERSION, th_name, st.state.discord_rpc, st.state.depth, st.state.human_elo,
-            age, st.tab_active, st.state.visible, st.browser_fg, st.state.site,
-            st.state.fen, st.state.rows.len(), st.state.arrows.len(),
-            st.state.status.replace('"', "'")
+            "{{\"version\":{},\"theme\":{},\"discord_rpc\":{},\"depth\":{},\"human_elo\":{},\"dom_age_ms\":{},\"tab_active\":{},\"visible\":{},\"browser_fg\":{},\"site\":{},\"fen\":{},\"rows\":{},\"arrows\":{},\"best_move\":{},\"eval\":{},\"engine\":{},\"status\":{}}}",
+            tunnel_json(updater::CURRENT_VERSION), tunnel_json(th_name), st.state.discord_rpc, st.state.depth, st.state.human_elo,
+            age, st.tab_active, st.state.visible, st.browser_fg, tunnel_json(&st.state.site),
+            tunnel_json(&st.state.fen), st.state.rows.len(), st.state.arrows.len(),
+            tunnel_json(best_move), tunnel_json(&st.state.head_eval), tunnel_json(&st.state.engine_mode),
+            tunnel_json(&st.state.status)
         ));
     }
     let kind = jstr(body, "kind")?;
@@ -527,6 +556,7 @@ fn handle_payload(body: &str) -> Option<String> {
 fn serve_http() {
     let bind_host = if std::env::var("UNCHESS_TUNNEL_LAN").ok().as_deref() == Some("1") { "0.0.0.0" } else { "127.0.0.1" };
     let Ok(listener) = TcpListener::bind((bind_host, PORT)) else { return; };
+    write_tunnel_token(tunnel_token());
     for mut stream in listener.incoming().flatten() {
         std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
@@ -558,13 +588,15 @@ fn serve_http() {
             let Some(he) = hdr_end else { return; };
             let head = String::from_utf8_lossy(&raw[..he]);
             let body = String::from_utf8_lossy(&raw[(he + 4)..((he + 4 + clen).min(raw.len()))]);
+            let target = request_target(&head).unwrap_or("");
+            let path = target.split_once('?').map(|(p, _)| p).unwrap_or(target);
             let (code, status, reply, content_type) = if head.starts_with("OPTIONS ") {
                 (204, "No Content", None, "application/json")
-            } else if head.starts_with("GET ") && (head.contains("/tunnel?token=") || head.contains("/tunnel HTTP/")) {
-                let valid = head.contains(&format!("token={}", tunnel_token()));
+            } else if head.starts_with("GET ") && path == "/tunnel" {
+                let valid = query_param(target, "token") == Some(tunnel_token());
                 if valid { (200, "OK", Some(TUNNEL_HTML.replace("__TOKEN__", tunnel_token())), "text/html; charset=utf-8") } else { (403, "Forbidden", None, "text/plain") }
-            } else if head.starts_with("GET ") && head.contains("/tunnel/state?token=") {
-                let valid = head.contains(&format!("token={}", tunnel_token()));
+            } else if head.starts_with("GET ") && path == "/tunnel/state" {
+                let valid = query_param(target, "token") == Some(tunnel_token());
                 if valid { (200, "OK", Some(tunnel_state()), "application/json") } else { (403, "Forbidden", None, "application/json") }
             } else if head.starts_with("GET ") && head.contains("/unchess-local/mods") {
                 (200, "OK", handle_payload("__MODS__"), "application/json")
@@ -670,10 +702,8 @@ fn engine_loop() {
         }
         if !bfg { continue; }
         let engine = engine::Engine::new(engine::EngineConfig {
-            kind: if eng_mode == "stockfish" { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin },
+            kind: engine::EngineKind::parse(&eng_mode),
             stockfish_path: Some(sf_path).filter(|p| !p.trim().is_empty()),
-            depth,
-            ms: 450,
         });
 
         let (bbox, pos, my_color, played_mv, site, changed) = {
@@ -1167,11 +1197,11 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
             {
                 let mut st = app().lock().unwrap();
                 match t {
-                    Hit::Close => st.state.visible = false,
-                    Hit::TabHome => { st.state.active_tab = 0; st.state.mod_cfg_idx = None; }
-                    Hit::TabChess => { st.state.active_tab = 1; st.state.mod_cfg_idx = None; }
-                    Hit::TabCheats => { st.state.active_tab = 2; st.state.mod_cfg_idx = None; }
-                    Hit::TabMods => st.state.active_tab = 3,
+                    Hit::Close => { st.state.visible = false; st.state.bind_pending = usize::MAX; }
+                    Hit::TabHome => { st.state.active_tab = 0; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
+                    Hit::TabChess => { st.state.active_tab = 1; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
+                    Hit::TabCheats => { st.state.active_tab = 2; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
+                    Hit::TabMods => { st.state.active_tab = 3; st.state.bind_pending = usize::MAX; }
                     Hit::TabSettings => { st.state.active_tab = 4; st.state.mod_cfg_idx = None; }
                     Hit::SetTheme(i) => {
                         st.state.custom_theme_path.clear();
@@ -1183,14 +1213,14 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::SetUiMinus => { st.state.ui_pct = (st.state.ui_pct - 5).clamp(80, 130); settings::save(&st.state); }
                     Hit::SetUiPlus => { st.state.ui_pct = (st.state.ui_pct + 5).clamp(80, 130); settings::save(&st.state); }
                     Hit::SetTabsOnly => { st.state.supported_tabs_only = !st.state.supported_tabs_only; settings::save(&st.state); }
-                    Hit::SetHotkeyUi => { st.state.bind_pending = 0; }
-                    Hit::SetHotkeyPause => { st.state.bind_pending = 1; }
-                    Hit::SetHotkeyHide => { st.state.bind_pending = 2; }
+                    Hit::SetHotkeyUi => { st.state.bind_pending = if st.state.bind_pending == 0 { usize::MAX } else { 0 }; }
+                    Hit::SetHotkeyPause => { st.state.bind_pending = if st.state.bind_pending == 1 { usize::MAX } else { 1 }; }
+                    Hit::SetHotkeyHide => { st.state.bind_pending = if st.state.bind_pending == 2 { usize::MAX } else { 2 }; }
                     Hit::SetEngineMode => {
-                         st.state.engine_mode = if st.state.engine_mode == "stockfish" { "builtin".into() } else { "stockfish".into() };
-                         settings::save(&st.state);
-                     }
-                     Hit::SetReset => {
+                        st.state.engine_mode = if st.state.engine_mode == "stockfish" { "builtin".into() } else { "stockfish".into() };
+                        settings::save(&st.state);
+                    }
+                    Hit::SetReset => {
                         st.state.theme_idx = 0;
                         st.state.custom_theme_path.clear();
                         st.state.text_pct = 100;
@@ -1199,6 +1229,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         st.state.hotkey_ui = 0x77;
                         st.state.hotkey_pause = 0x78;
                         st.state.hotkey_hide = 0x79;
+                        st.state.engine_mode = "builtin".into();
+                        st.state.stockfish_path.clear();
                         st.state.bind_pending = usize::MAX;
                         settings::save(&st.state);
                     }
@@ -1398,6 +1430,18 @@ unsafe extern "system" fn fab_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM
     }
 }
 
+unsafe fn capture_bound_key() -> Option<u8> {
+    for vk in 0x08u8..=0xFEu8 {
+        if matches!(vk, 0x10..=0x12 | 0x1B | 0x5B..=0x5D | 0xA0..=0xA5) {
+            continue;
+        }
+        if GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 {
+            return Some(vk);
+        }
+    }
+    None
+}
+
 unsafe extern "system" fn arrows_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE,
@@ -1407,47 +1451,67 @@ unsafe extern "system" fn arrows_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
             if wp == 1 {
                 let now = GetTickCount64();
 
-                // Stealth hotkeys (no focus steal): F8/Insert = toggle UI, F9 = pause/resume, F10 = panic hide
-                let (hk_ui, hk_pause, hk_hide) = {
+                // Stealth hotkeys (no focus steal): configurable toggle UI, pause/resume, panic hide
+                let (hk_ui, hk_pause, hk_hide, bind_pending) = {
                     let st = app().lock().unwrap();
-                    (st.state.hotkey_ui, st.state.hotkey_pause, st.state.hotkey_hide)
+                    (st.state.hotkey_ui, st.state.hotkey_pause, st.state.hotkey_hide, st.state.bind_pending)
                 };
-                let f8 = GetAsyncKeyState(hk_ui as i32) as u16 & 0x8000 != 0;
-                let f9 = GetAsyncKeyState(hk_pause as i32) as u16 & 0x8000 != 0;
-                let f10 = GetAsyncKeyState(hk_hide as i32) as u16 & 0x8000 != 0;
                 let mut need_render = false;
-                if f8 && !F8_PRESSED.swap(true, Ordering::Relaxed) {
-                    if PANIC_HIDDEN.swap(false, Ordering::Relaxed) {
+                if bind_pending <= 2 {
+                    if GetAsyncKeyState(0x1B) as u16 & 0x8000 != 0 {
                         let mut st = app().lock().unwrap();
-                        st.state.visible = true;
+                        st.state.bind_pending = usize::MAX;
                         st.state.rev = st.state.rev.wrapping_add(1);
-                    } else {
+                        need_render = true;
+                    } else if let Some(vk) = capture_bound_key() {
                         let mut st = app().lock().unwrap();
-                        st.state.visible = !st.state.visible;
+                        match bind_pending {
+                            0 => { st.state.hotkey_ui = vk; F8_PRESSED.store(true, Ordering::Relaxed); }
+                            1 => { st.state.hotkey_pause = vk; F9_PRESSED.store(true, Ordering::Relaxed); }
+                            _ => { st.state.hotkey_hide = vk; F10_PRESSED.store(true, Ordering::Relaxed); }
+                        }
+                        st.state.bind_pending = usize::MAX;
+                        settings::save(&st.state);
                         st.state.rev = st.state.rev.wrapping_add(1);
+                        need_render = true;
                     }
-                    need_render = true;
-                } else if !f8 {
-                    F8_PRESSED.store(false, Ordering::Relaxed);
-                }
-                if f9 && !F9_PRESSED.swap(true, Ordering::Relaxed) {
-                    let mut st = app().lock().unwrap();
-                    st.state.enabled = !st.state.enabled;
-                    st.state.rev = st.state.rev.wrapping_add(1);
-                    need_render = true;
-                    drop(st);
-                    wake_engine();
-                } else if !f9 {
-                    F9_PRESSED.store(false, Ordering::Relaxed);
-                }
-                if f10 && !F10_PRESSED.swap(true, Ordering::Relaxed) {
-                    let ph = !PANIC_HIDDEN.load(Ordering::Relaxed);
-                    PANIC_HIDDEN.store(ph, Ordering::Relaxed);
-                    let mut st = app().lock().unwrap();
-                    st.state.rev = st.state.rev.wrapping_add(1);
-                    need_render = true;
-                } else if !f10 {
-                    F10_PRESSED.store(false, Ordering::Relaxed);
+                } else {
+                    let f8 = GetAsyncKeyState(hk_ui as i32) as u16 & 0x8000 != 0;
+                    let f9 = GetAsyncKeyState(hk_pause as i32) as u16 & 0x8000 != 0;
+                    let f10 = GetAsyncKeyState(hk_hide as i32) as u16 & 0x8000 != 0;
+                    if f8 && !F8_PRESSED.swap(true, Ordering::Relaxed) {
+                        if PANIC_HIDDEN.swap(false, Ordering::Relaxed) {
+                            let mut st = app().lock().unwrap();
+                            st.state.visible = true;
+                            st.state.rev = st.state.rev.wrapping_add(1);
+                        } else {
+                            let mut st = app().lock().unwrap();
+                            st.state.visible = !st.state.visible;
+                            st.state.rev = st.state.rev.wrapping_add(1);
+                        }
+                        need_render = true;
+                    } else if !f8 {
+                        F8_PRESSED.store(false, Ordering::Relaxed);
+                    }
+                    if f9 && !F9_PRESSED.swap(true, Ordering::Relaxed) {
+                        let mut st = app().lock().unwrap();
+                        st.state.enabled = !st.state.enabled;
+                        st.state.rev = st.state.rev.wrapping_add(1);
+                        need_render = true;
+                        drop(st);
+                        wake_engine();
+                    } else if !f9 {
+                        F9_PRESSED.store(false, Ordering::Relaxed);
+                    }
+                    if f10 && !F10_PRESSED.swap(true, Ordering::Relaxed) {
+                        let ph = !PANIC_HIDDEN.load(Ordering::Relaxed);
+                        PANIC_HIDDEN.store(ph, Ordering::Relaxed);
+                        let mut st = app().lock().unwrap();
+                        st.state.rev = st.state.rev.wrapping_add(1);
+                        need_render = true;
+                    } else if !f10 {
+                        F10_PRESSED.store(false, Ordering::Relaxed);
+                    }
                 }
 
                 // Re-enforce capture exclusion every 3s against DWM/fullscreen resets

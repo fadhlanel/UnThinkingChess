@@ -99,17 +99,22 @@
   function render(data) {
     var fen = data.fen || '';
     var cells = parseFen(fen);
-    var flipped = data.my_color === 'b';
+    var flipped = String(data.my_color || '').toLowerCase().startsWith('b');
     var fromSq = -1, toSq = -1;
-    if (data.best_move && data.best_move.length >= 4) {
-      fromSq = (data.best_move.charCodeAt(1) - 49) * 8 + (data.best_move.charCodeAt(0) - 97);
-      toSq = (data.best_move.charCodeAt(3) - 49) * 8 + (data.best_move.charCodeAt(2) - 97);
+    var mvMatch = String(data.best_move || '').match(/([a-h][1-8])[^a-h1-8]*([a-h][1-8])/i);
+    if (mvMatch) {
+      var fromStr = mvMatch[1].toLowerCase();
+      var toStr = mvMatch[2].toLowerCase();
+      fromSq = (fromStr.charCodeAt(1) - 49) * 8 + (fromStr.charCodeAt(0) - 97);
+      toSq = (toStr.charCodeAt(1) - 49) * 8 + (toStr.charCodeAt(0) - 97);
     }
     boardEl.innerHTML = '';
     for (var i = 0; i < 64; i++) {
-      var sq = flipped ? 63 - i : i;
-      var f = sq % 8, r = Math.floor(sq / 8);
-      var light = (f + r) % 2 === 0;
+      var row = Math.floor(i / 8), col = i % 8;
+      var r = flipped ? row : 7 - row;
+      var f = flipped ? 7 - col : col;
+      var sq = r * 8 + f;
+      var light = (f + r) % 2 === 1;
       var d = document.createElement('div');
       d.className = 'sq ' + (light ? 'light' : 'dark');
       if (sq === fromSq) d.classList.add('from');
