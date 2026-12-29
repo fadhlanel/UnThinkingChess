@@ -235,9 +235,14 @@ extern "system" {
     pub fn GetTickCount64() -> u64;
     pub fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE;
     pub fn QueryFullProcessImageNameW(hProcess: HANDLE, dwFlags: DWORD, lpExeName: *mut u16, lpdwSize: *mut DWORD) -> BOOL;
-    fn GlobalAlloc(uFlags: UINT, dwBytes: usize) -> HANDLE;
-    fn GlobalLock(hMem: HANDLE) -> *mut c_void;
-    fn GlobalUnlock(hMem: HANDLE) -> BOOL;
+    pub fn GlobalAlloc(uFlags: UINT, dwBytes: usize) -> HANDLE;
+    pub fn GlobalLock(hMem: HANDLE) -> *mut c_void;
+    pub fn GlobalUnlock(hMem: HANDLE) -> BOOL;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CreateStreamOnHGlobal(hGlobal: HANDLE, fDeleteOnRelease: BOOL, ppstm: *mut *mut c_void) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -263,7 +268,11 @@ extern "system" {
     pub fn GdipCreateFromHDC(hdc: HDC, graphics: *mut *mut c_void) -> i32;
     pub fn GdipDeleteGraphics(graphics: *mut c_void) -> i32;
     pub fn GdipSetSmoothingMode(graphics: *mut c_void, mode: i32) -> i32;
+    pub fn GdipSetInterpolationMode(graphics: *mut c_void, mode: i32) -> i32;
     pub fn GdipSetTextRenderingHint(graphics: *mut c_void, mode: i32) -> i32;
+    pub fn GdipLoadImageFromStream(stream: *mut c_void, image: *mut *mut c_void) -> i32;
+    pub fn GdipDrawImageRect(graphics: *mut c_void, image: *mut c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
+    pub fn GdipDisposeImage(image: *mut c_void) -> i32;
     pub fn GdipGraphicsClear(graphics: *mut c_void, color: u32) -> i32;
     pub fn GdipCreateSolidFill(color: u32, brush: *mut *mut c_void) -> i32;
     pub fn GdipDeleteBrush(brush: *mut c_void) -> i32;

@@ -1662,6 +1662,7 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
         SURFS.with(|c| { let mut s = c.borrow_mut(); s.0.release(); s.1.release(); s.2.release(); });
+        ui::release_logo();
         GdiplusShutdown(gp_tok);
         if !mtx.is_null() { CloseHandle(mtx); }
     }

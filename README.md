@@ -16,7 +16,7 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 - **Linux SDL overlay**: Linux builds provide a borderless, always-on-top SDL2 status window connected to the local API. This is a status overlay, not the full Windows feature set.
 - **LAN tunnel**: The built-in tunnel can expose live game state to another device. Set `UNCHESS_TUNNEL_LAN=1`, then read the generated token from `%LOCALAPPDATA%\UnChess\tunnel.token` and open `/tunnel?token=...`. Keep this on a trusted network.
 
-![Version](https://img.shields.io/badge/version-v2.3.4-81b64c?style=flat-square&labelColor=262421)
+![Version](https://img.shields.io/badge/version-v2.3.5-81b64c?style=flat-square&labelColor=262421)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-769656?style=flat-square&labelColor=262421)
 ![Linux](https://img.shields.io/badge/Linux-x86__64%20SDL2-456b2e?style=flat-square&labelColor=262421)
 ![Sites](https://img.shields.io/badge/sites-Chess.com%20%7C%20Lichess%20%7C%20Duolingo-456b2e?style=flat-square&labelColor=262421)

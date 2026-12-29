@@ -665,51 +665,63 @@ unsafe fn text(g: *mut c_void, s: &str, size: f32, bold: bool, col: u32, x: f32,
 
 /* ---------- Custom Vector Logo & Clean Icons ---------- */
 
-unsafe fn draw_unchess_logo(g: *mut c_void, x: f32, y: f32, sz: f32, _active: bool) {
-    // Improved flat minimalistic Chess.com 2x2 chessboard + tapered outlined green rook
-    let cream: u32 = 0xFFEEEED2;
-    let board_g: u32 = 0xFF769656;
-    let outline: u32 = 0xFF456B2E;
-    let r = sz * 0.20;
-    let half = sz * 0.5;
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/unthinkingchess.png");
 
-    fill_rr(g, cream, x, y, sz, sz, r);
-    GdipSetClipRect(g, x + half, y, half + 1.0, half, 0);
-    fill_rr(g, board_g, x, y, sz, sz, r);
-    GdipResetClip(g);
-    GdipSetClipRect(g, x, y + half, half, half + 1.0, 0);
-    fill_rr(g, board_g, x, y, sz, sz, r);
-    GdipResetClip(g);
-    stroke_rr(g, outline, (sz * 0.048).max(1.0), x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, r);
-
-    let pts: [(f32, f32); 20] = [
-        (72.0, 48.0), (96.0, 48.0), (96.0, 76.0), (116.0, 76.0), (116.0, 48.0),
-        (140.0, 48.0), (140.0, 76.0), (160.0, 76.0), (160.0, 48.0), (184.0, 48.0),
-        (184.0, 94.0), (166.0, 112.0), (160.0, 168.0), (184.0, 186.0), (184.0, 206.0),
-        (72.0, 206.0), (72.0, 186.0), (96.0, 168.0), (90.0, 112.0), (72.0, 94.0),
-    ];
-    let k = sz / 256.0;
-    let mut p = null_mut();
-    GdipCreatePath(0, &mut p);
-    GdipStartPathFigure(p);
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        GdipAddPathLine(p, x + a.0 * k, y + a.1 * k, x + b.0 * k, y + b.1 * k);
+struct LogoImg(*mut c_void);
+impl Drop for LogoImg {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { GdipDisposeImage(self.0); }
+        }
     }
-    GdipClosePathFigure(p);
-    let mut br = null_mut();
-    GdipCreateSolidFill(cream, &mut br);
-    GdipFillPath(g, br, p);
-    GdipDeleteBrush(br);
-    let mut pen = null_mut();
-    GdipCreatePen1(outline, (12.0 * k).max(1.15), 2, &mut pen);
-    GdipSetPenLineJoin(pen, 2);
-    GdipDrawPath(g, pen, p);
-    GdipDeletePath(p);
-    GdipDrawLine(g, pen, x + 90.0 * k, y + 112.0 * k, x + 166.0 * k, y + 112.0 * k);
-    GdipDrawLine(g, pen, x + 96.0 * k, y + 168.0 * k, x + 160.0 * k, y + 168.0 * k);
-    GdipDeletePen(pen);
+}
+
+thread_local! {
+    static LOGO_IMG: std::cell::RefCell<Option<LogoImg>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn release_logo() {
+    LOGO_IMG.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+unsafe fn load_logo_image() -> LogoImg {
+    let h = GlobalAlloc(0x0002, LOGO_PNG.len());
+    if h.is_null() { return LogoImg(null_mut()); }
+    let ptr = GlobalLock(h) as *mut u8;
+    if ptr.is_null() { return LogoImg(null_mut()); }
+    std::ptr::copy_nonoverlapping(LOGO_PNG.as_ptr(), ptr, LOGO_PNG.len());
+    GlobalUnlock(h);
+    let mut stm: *mut c_void = null_mut();
+    if CreateStreamOnHGlobal(h, 1, &mut stm) != 0 || stm.is_null() {
+        return LogoImg(null_mut());
+    }
+    let mut img: *mut c_void = null_mut();
+    let st = GdipLoadImageFromStream(stm, &mut img);
+    let vtbl = *(stm as *const *const *const c_void);
+    let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+    release(stm);
+    if st == 0 && !img.is_null() { LogoImg(img) } else { LogoImg(null_mut()) }
+}
+
+unsafe fn draw_unchess_logo(g: *mut c_void, x: f32, y: f32, sz: f32, _active: bool) {
+    let drawn = LOGO_IMG.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_logo_image());
+        }
+        let img = slot.as_ref().map(|l| l.0).unwrap_or(null_mut());
+        if img.is_null() {
+            return false;
+        }
+        GdipSetInterpolationMode(g, 7);
+        GdipDrawImageRect(g, img, x, y, sz, sz) == 0
+    });
+    if drawn { return; }
+    // Fallback if image stream failed to load
+    fill_rr(g, 0xFF2E2D28, x, y, sz, sz, sz * 0.20);
+    stroke_rr(g, 0xFF456B2E, (sz * 0.06).max(1.0), x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, sz * 0.20);
 }
 
 unsafe fn draw_icon_channel(g: *mut c_void, cx: f32, cy: f32, r: f32, col: u32, lw: f32, nightly: bool) {
