@@ -2,8 +2,9 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -76,4 +77,10 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" release-assets/* --generate-notes --repo "${{ github.repository }}"
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          gh release create "$tag" release-assets/* \
+            --title "Automatic build $tag" \
+            --notes "Automatically generated from commit $GITHUB_SHA." \
+            --target "$GITHUB_SHA" \
+            --repo "${{ github.repository }}"
