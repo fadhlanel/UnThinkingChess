@@ -90,18 +90,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             tag="${GITHUB_REF_NAME}"
-            gh release create "$tag" release-assets/* \
-              --title "$tag" \
-              --notes "Release $tag." \
-              --target "${GITHUB_SHA}" \
-              --repo "${{ github.repository }}"
+            title="$tag"
+            notes="Release $tag."
           else
             tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+            title="Automatic build $tag"
+            notes="Automatically generated from commit $GITHUB_SHA."
+          fi
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber \
+              --repo "${{ github.repository }}"
+            gh release edit "$tag" --latest \
+              --title "$title" \
+              --notes "$notes" \
+              --repo "${{ github.repository }}"
+          else
             gh release create "$tag" release-assets/* \
-              --title "Automatic build $tag" \
-              --notes "Automatically generated from commit $GITHUB_SHA." \
+              --title "$title" \
+              --notes "$notes" \
               --target "${GITHUB_SHA}" \
+              --latest \
               --repo "${{ github.repository }}"
           fi
