@@ -29,10 +29,13 @@ jobs:
           cp app/target/x86_64-unknown-linux-gnu/release/UnChess "$dir/UnChess"
           cp -r assets ext tunnel "$dir/"
           tar -czf "$dir.tar.gz" "$dir"
+          cp "$dir/UnChess" UnChess-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: UnChess-linux-x86_64
-          path: UnChess-linux-x86_64.tar.gz
+          path: |
+            UnChess-linux-x86_64.tar.gz
+            UnChess-linux-x86_64
           if-no-files-found: error
 
   build-windows:
@@ -53,10 +56,13 @@ jobs:
           Copy-Item 'app/target/x86_64-pc-windows-msvc/release/UnChess.exe' "$dir/UnChess.exe"
           Copy-Item assets, ext, tunnel -Destination $dir -Recurse
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          Copy-Item "$dir/UnChess.exe" 'UnChess-windows-x86_64.exe'
       - uses: actions/upload-artifact@v4
         with:
           name: UnChess-windows-x86_64
-          path: UnChess-windows-x86_64.zip
+          path: |
+            UnChess-windows-x86_64.zip
+            UnChess-windows-x86_64.exe
           if-no-files-found: error
 
   release:
