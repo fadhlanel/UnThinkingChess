@@ -1335,7 +1335,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         let f = st.state.fen.clone();
                         if !f.is_empty() { copy_clipboard(&f); st.state.note = "FEN copied".into(); }
                     }
-                    Hit::None | Hit::Kill | Hit::CheckUpdate | Hit::Website | Hit::ModAdd | Hit::CfgPrimary | Hit::SetThemeCustom => {}
+                    Hit::None | Hit::Kill | Hit::CheckUpdate | Hit::Website | Hit::ModAdd | Hit::CfgPrimary | Hit::SetThemeCustom | Hit::SetStockfishPath => {}
                 }
                 st.hover = Hit::None;
                 st.state.rev = st.state.rev.wrapping_add(1);
