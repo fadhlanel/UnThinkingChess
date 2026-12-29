@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="assets/unchess.svg" alt="UnChess" width="92" />
+<img src="assets/unthinkingchess.png" alt="UnThinkingChess" width="92" />
 
-# EngineChess
+# UnThinkingChess
 
-**A customized fork of [UnChess](https://github.com/7r1ft/UnChess).**
+**A customized fork of [UnChess](https://github.com/7r1ft/UnChess) by [7r1ft](https://github.com/7r1ft).**
 Built in Rust as a fast chess overlay, with Stockfish support, configurable hotkeys, a Linux SDL overlay, and a LAN tunnel.
 
 This fork keeps the original UnChess overlay, browser integration, themes, local API, and Windows features while adding the adjustments described below. It is not a drop-in replacement for the upstream project.
@@ -14,17 +14,17 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 - **Stockfish**: Select Stockfish or the built-in engine. Configure its executable path in the app, or set `STOCKFISH` to a system-installed binary.
 - **Configurable hotkeys**: Rebind the toggle, pause, and panic-hide actions from the settings UI instead of relying only on the upstream defaults.
 - **Linux SDL overlay**: Linux builds provide a borderless, always-on-top SDL2 status window connected to the local API. This is a status overlay, not the full Windows feature set.
-- **LAN tunnel**: The built-in tunnel can expose live game state to another device. Set `UNCHESS_TUNNEL_LAN=1`, then use the generated token with the `/tunnel?token=...` URL. Keep this on a trusted network.
+- **LAN tunnel**: The built-in tunnel can expose live game state to another device. Set `UNCHESS_TUNNEL_LAN=1`, then read the generated token from `%LOCALAPPDATA%\UnChess\tunnel.token` and open `/tunnel?token=...`. Keep this on a trusted network.
 
-![Version](https://img.shields.io/badge/version-v2.3.0-81b64c?style=flat-square&labelColor=262421)
-![Website](https://img.shields.io/badge/website-7r1ft.github.io%2FUnChess-26c2a3?style=flat-square&labelColor=262421)
+![Version](https://img.shields.io/badge/version-v2.3.4-81b64c?style=flat-square&labelColor=262421)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-769656?style=flat-square&labelColor=262421)
+![Linux](https://img.shields.io/badge/Linux-x86__64%20SDL2-456b2e?style=flat-square&labelColor=262421)
 ![Sites](https://img.shields.io/badge/sites-Chess.com%20%7C%20Lichess%20%7C%20Duolingo-456b2e?style=flat-square&labelColor=262421)
 ![RPC](https://img.shields.io/badge/Discord-RPC-5865F2?style=flat-square&labelColor=262421)
 
 <br />
 
-[Website](https://7r1ft.github.io/UnChess/) · [Docs](https://7r1ft.github.io/UnChess/docs) · [Changelog](https://7r1ft.github.io/UnChess/changelog) · [Community Forum](https://7r1ft.github.io/UnChess/community) · [Releases](https://github.com/7r1ft/UnChess/releases)
+[Releases](https://github.com/fadhlanel/UnThinkingChess/releases) · [Upstream UnChess](https://github.com/7r1ft/UnChess) · [Upstream Docs](https://7r1ft.github.io/UnChess/docs) · [Upstream Forum](https://7r1ft.github.io/UnChess/community)
 
 </div>
 
@@ -65,11 +65,11 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 | `GET /unchess-local/mods` | Enabled mods with `val`, `b1`, `b2`, `icon`, `thumb` |
 | `GET /unchess-local/theme` | Active theme palette, text size, UI scale |
 | `GET /unchess-local/rpc` | Discord RPC state, site, color, phase |
-| `GET /unchess-local/status` | Live connection status, FEN, arrows, version, depth |
+| `GET /unchess-local/status` | Live connection status, FEN, best move, eval, engine, arrows, version, depth |
 
 ## Quick Start
 
-1. Download `UnChess.exe` from [Releases](https://github.com/7r1ft/UnChess/releases) and launch it.
+1. Download `UnThinkingChess-windows-x86_64.exe` (or `.zip`) or `UnThinkingChess-linux-x86_64` (or `.tar.gz`) from [Releases](https://github.com/fadhlanel/UnThinkingChess/releases) and launch it.
 2. Load the extension:
    - **Helium / Chrome / Edge / Brave**: `chrome://extensions` → **Developer mode** → **Load unpacked** → select `ext\`.
    - **Zen / Firefox**: `about:debugging` → **This Firefox** → **Load Temporary Add-on** → select `ext-ff\manifest.json`.
@@ -84,13 +84,18 @@ Linux builds a minimal SDL2 borderless, always-on-top status window. It polls `h
 ```powershell
 cargo test --manifest-path app\Cargo.toml
 cargo build --release --manifest-path app\Cargo.toml
-.\app\target\release\UnChess.exe --gen-blocks .\app\target\release\UnChess.exe .\app\target\release\UnChess.blocks
+.\app\target\release\UnThinkingChess.exe --gen-blocks .\app\target\release\UnThinkingChess.exe .\app\target\release\UnThinkingChess.blocks
 ```
 
-On Linux/macOS, use the matching Cargo command with `app/Cargo.toml` to verify the portability stub.
+On Linux/macOS, use the matching Cargo command with `app/Cargo.toml` to verify the Linux overlay or portability stub.
+
+## Credits
+
+- **Original project (upstream fork source)**: [UnChess](https://github.com/7r1ft/UnChess) by **[7r1ft](https://github.com/7r1ft)** — [Live Forum](https://7r1ft.github.io/UnChess/community) · [Discord (KX Team)](https://discord.gg/QCfm2bWtbw) · [Discord (7anon)](https://discord.gg/483rpFaKNR)
+- **Fork & customization**: [UnThinkingChess](https://github.com/fadhlanel/UnThinkingChess) by **[fadhlanel](https://github.com/fadhlanel)**
 
 <div align="center">
 
-Made by **7r1ft** · [Live Forum](https://7r1ft.github.io/UnChess/community) · [Discord (KX Team)](https://discord.gg/QCfm2bWtbw) · [Discord (7anon)](https://discord.gg/483rpFaKNR)
+Forked from **7r1ft/UnChess** · Maintained by **fadhlanel**
 
 </div>

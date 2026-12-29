@@ -24,7 +24,7 @@ fn wanted() -> &'static Mutex<RpcSnapshot> {
     WANTED.get_or_init(|| {
         Mutex::new(RpcSnapshot {
             enabled: true,
-            details: format!("UnChess v{}", crate::updater::CURRENT_VERSION),
+            details: format!("UnThinkingChess v{}", crate::updater::CURRENT_VERSION),
             state: "Idle".into(),
         })
     })

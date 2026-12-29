@@ -25,20 +25,20 @@ jobs:
       - name: Package
         run: |
           set -eu
-          dir="UnChess-linux-x86_64"
+          dir="UnThinkingChess-linux-x86_64"
           mkdir -p "$dir"
-          cp app/target/x86_64-unknown-linux-gnu/release/UnChess "$dir/UnChess"
+          cp app/target/x86_64-unknown-linux-gnu/release/UnThinkingChess "$dir/UnThinkingChess"
           cp -r assets ext tunnel "$dir/"
           tar -czf "$dir.tar.gz" "$dir"
           mkdir -p release-assets
-          cp "$dir/UnChess" "release-assets/UnChess-linux-x86_64"
+          cp "$dir/UnThinkingChess" "release-assets/UnThinkingChess-linux-x86_64"
           cp "$dir.tar.gz" release-assets/
       - uses: actions/upload-artifact@v4
         with:
-          name: UnChess-linux-x86_64
+          name: UnThinkingChess-linux-x86_64
           path: |
-            release-assets/UnChess-linux-x86_64.tar.gz
-            release-assets/UnChess-linux-x86_64
+            release-assets/UnThinkingChess-linux-x86_64.tar.gz
+            release-assets/UnThinkingChess-linux-x86_64
           if-no-files-found: error
 
   build-windows:
@@ -54,19 +54,19 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $dir = 'UnChess-windows-x86_64'
+          $dir = 'UnThinkingChess-windows-x86_64'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          Copy-Item 'app/target/x86_64-pc-windows-msvc/release/UnChess.exe' "$dir/UnChess.exe"
+          Copy-Item 'app/target/x86_64-pc-windows-msvc/release/UnThinkingChess.exe' "$dir/UnThinkingChess.exe"
           Copy-Item assets, ext, tunnel -Destination $dir -Recurse
           New-Item -ItemType Directory -Path 'release-assets' -Force | Out-Null
           Compress-Archive -Path "$dir" -DestinationPath "release-assets/$dir.zip"
-          Copy-Item "$dir/UnChess.exe" 'release-assets/UnChess-windows-x86_64.exe'
+          Copy-Item "$dir/UnThinkingChess.exe" 'release-assets/UnThinkingChess-windows-x86_64.exe'
       - uses: actions/upload-artifact@v4
         with:
-          name: UnChess-windows-x86_64
+          name: UnThinkingChess-windows-x86_64
           path: |
-            release-assets/UnChess-windows-x86_64.zip
-            release-assets/UnChess-windows-x86_64.exe
+            release-assets/UnThinkingChess-windows-x86_64.zip
+            release-assets/UnThinkingChess-windows-x86_64.exe
           if-no-files-found: error
 
   release:
@@ -81,10 +81,10 @@ jobs:
         run: |
           set -eu
           mkdir -p release-assets
-          cp artifacts/UnChess-linux-x86_64 release-assets/
-          cp artifacts/UnChess-linux-x86_64.tar.gz release-assets/
-          cp artifacts/UnChess-windows-x86_64.exe release-assets/
-          cp artifacts/UnChess-windows-x86_64.zip release-assets/
+          cp artifacts/UnThinkingChess-linux-x86_64 release-assets/
+          cp artifacts/UnThinkingChess-linux-x86_64.tar.gz release-assets/
+          cp artifacts/UnThinkingChess-windows-x86_64.exe release-assets/
+          cp artifacts/UnThinkingChess-windows-x86_64.zip release-assets/
           ls -l release-assets
       - name: Create GitHub Release
         env:

@@ -24,13 +24,13 @@ impl UpdateChannel {
 
     fn path(self) -> &'static str {
         match self {
-            UpdateChannel::Nightly => "/repos/7r1ft/UnChess/releases/tags/nightly",
-            UpdateChannel::Releases => "/repos/7r1ft/UnChess/releases/latest",
+            UpdateChannel::Nightly => "/repos/fadhlanel/UnThinkingChess/releases/tags/nightly",
+            UpdateChannel::Releases => "/repos/fadhlanel/UnThinkingChess/releases/latest",
         }
     }
 }
 
-pub const CURRENT_VERSION: &str = "2.3.0";
+pub const CURRENT_VERSION: &str = "2.3.4";
 pub const BLOCK_SIZE: usize = 4096;
 const REPO_HOST: &str = "api.github.com";
 
@@ -246,7 +246,7 @@ fn parse_https_url(url: &str) -> Option<(String, u16, String)> {
 fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), String> {
     let (host, port, path) = parse_https_url(url).ok_or_else(|| "invalid URL".to_string())?;
     unsafe {
-        let sess = WinHttpOpen(wide("UnChess-Updater/2.2").as_ptr(), 0, null_mut(), null_mut(), 0);
+        let sess = WinHttpOpen(wide("UnThinkingChess-Updater/2.3").as_ptr(), 0, null_mut(), null_mut(), 0);
         if sess.is_null() { return Err("WinHttpOpen failed".into()); }
         let conn = WinHttpConnect(sess, wide(&host).as_ptr(), port, 0);
         if conn.is_null() {
@@ -268,7 +268,7 @@ fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), 
             return Err("WinHttpOpenRequest failed".into());
         }
 
-        let mut hdrs = String::from("Accept: application/vnd.github+json\r\nUser-Agent: UnChess-Updater/2.2\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+        let mut hdrs = String::from("Accept: application/vnd.github+json\r\nUser-Agent: UnThinkingChess-Updater/2.3\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
         if let Some((start, end)) = range {
             hdrs.push_str(&format!("Range: bytes={start}-{end}\r\n"));
         }
@@ -366,15 +366,15 @@ pub fn check_and_apply_delta(channel: UpdateChannel) -> UpdateResult {
     let remote_tag = find_tag(&json).unwrap_or_default();
     let remote_ver = remote_tag.trim_start_matches('v').to_string();
 
-    let Some(blocks_url) = find_asset_url(&json, "UnChess.blocks") else {
+    let Some(blocks_url) = find_asset_url(&json, "UnThinkingChess.blocks") else {
         let cur_ver = CURRENT_VERSION;
         if remote_ver.is_empty() || !is_newer(&remote_ver, cur_ver) {
             return UpdateResult::UpToDate(cur_ver.to_string());
         }
         return UpdateResult::Failed(format!("v{remote_ver} found (no delta manifest)"));
     };
-    let Some(exe_url) = find_asset_url(&json, "UnChess.exe") else {
-        return UpdateResult::Failed("release missing UnChess.exe".into());
+    let Some(exe_url) = find_asset_url(&json, "UnThinkingChess-windows-x86_64.exe") else {
+        return UpdateResult::Failed("release missing UnThinkingChess-windows-x86_64.exe".into());
     };
 
     let (bst, bbody) = match http_get(&blocks_url, None) {

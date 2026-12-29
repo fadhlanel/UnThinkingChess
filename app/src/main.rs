@@ -27,14 +27,14 @@ mod linux;
 #[cfg(target_os = "linux")]
 fn main() {
     if let Err(error) = linux::run() {
-        eprintln!("UnChess Linux overlay failed: {error}");
+        eprintln!("UnThinkingChess Linux overlay failed: {error}");
         std::process::exit(1);
     }
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
 fn main() {
-    println!("UnChess overlay supports Windows and Linux only.");
+    println!("UnThinkingChess overlay supports Windows and Linux only.");
     std::process::exit(0);
 }
 
@@ -458,7 +458,7 @@ fn handle_payload(body: &str) -> Option<String> {
         {
             let mut st = app().lock().unwrap();
             st.state.site = site.clone();
-            discord::update(st.state.discord_rpc, &format!("UnChess v{}", updater::CURRENT_VERSION), &format!("Browsing {site}"));
+            discord::update(st.state.discord_rpc, &format!("UnThinkingChess v{}", updater::CURRENT_VERSION), &format!("Browsing {site}"));
         }
         return Some("{\"ok\":true}".into());
     }
@@ -1120,7 +1120,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 return 0;
             }
             if t == Hit::Website {
-                open_url("https://7r1ft.github.io/UnChess/");
+                open_url("https://github.com/fadhlanel/UnThinkingChess");
                 return 0;
             }
             if t == Hit::SetThemeCustom {
@@ -1243,7 +1243,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         } else {
                             format!("Playing {} \u{00B7} {}", st.state.my_color, st.state.site)
                         };
-                        discord::update(st.state.discord_rpc, &format!("UnChess v{}", updater::CURRENT_VERSION), &st_txt);
+                        discord::update(st.state.discord_rpc, &format!("UnThinkingChess v{}", updater::CURRENT_VERSION), &st_txt);
                     }
                     Hit::UpdateChannelToggle => {
                         st.state.update_channel = match st.state.update_channel {

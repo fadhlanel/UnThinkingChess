@@ -68,7 +68,7 @@ fn text(canvas: &mut sdl2::render::Canvas<sdl2::video::Window>, value: &str, x: 
 pub fn run() -> Result<(), String> {
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    let window = video.window("UnChess | Linux overlay", W, H).position_centered().borderless().always_on_top().build().map_err(|e| e.to_string())?;
+    let window = video.window("UnThinkingChess | Linux overlay", W, H).position_centered().borderless().always_on_top().build().map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().present_vsync().build().map_err(|e| e.to_string())?;
     let mut events = sdl.event_pump()?;
     let mut last = Instant::now();
@@ -79,7 +79,7 @@ pub fn run() -> Result<(), String> {
         let (state, best, engine, eval) = match &status { Some(body) => (field(body,"status"), field(body,"best_move"), field(body,"engine"), field(body,"eval")), None => ("OFFLINE".into(), "-".into(), "-".into(), "-".into()) };
         canvas.set_draw_color(Color::RGB(36,35,31)); canvas.clear();
         canvas.set_draw_color(Color::RGB(129,182,76)); canvas.fill_rect(Rect::new(18,18,W-36,3))?;
-        text(&mut canvas, "UNCHESS LINUX", 18, 32, 3, Color::RGB(230,230,230))?;
+        text(&mut canvas, "UNTHINKINGCHESS LINUX", 18, 35, 2, Color::RGB(230,230,230))?;
         text(&mut canvas, &format!("STATUS: {state}"), 18, 68, 2, Color::RGB(220,220,220))?;
         text(&mut canvas, &format!("BEST: {best}  EVAL: {eval}"), 18, 91, 2, Color::RGB(129,182,76))?;
         text(&mut canvas, &format!("ENGINE: {engine}"), 18, 114, 2, Color::RGB(180,180,180))?;

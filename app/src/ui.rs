@@ -1049,7 +1049,7 @@ pub unsafe fn render_panel(
 
             // Header logo + title + turn badge + eval + Kill & Close icons
             draw_unchess_logo(g, pad, (head_h - 24.0 * sc) / 2.0, 24.0 * sc, s.enabled);
-            text(g, "UnChess", 13.5 * sc * tx_scale, true, th.text_w, pad + 29.0 * sc, 0.0, 66.0 * sc, head_h, 0);
+            text(g, "UnThinkingChess", 10.0 * sc * tx_scale, true, th.text_w, pad + 28.0 * sc, 0.0, 98.0 * sc, head_h, 0);
 
             let b = compute_hits(s, fw, sc, fh);
             let turn_lbl = if !s.enabled { "Paused" } else if s.my_turn { "Your turn" } else { "Opp turn" };
@@ -1157,7 +1157,7 @@ pub unsafe fn render_panel(
                 text(g, &s.update_status, 9.0 * sc * tx_scale, false, th.text_m, pad, b.check_update.y + b.check_update.height + 5.0 * sc, fw - pad * 2.0, 15.0 * sc, 1);
 
                 line(g, th.div, 1.0, pad, fh - 26.0 * sc, fw - pad, fh - 26.0 * sc);
-                text(g, "Made by 7r1ft", 10.0 * sc * tx_scale, true, th.accent_hi, pad, fh - 23.0 * sc, fw - pad * 2.0, 18.0 * sc, 1);
+                text(g, "Fork of 7r1ft \u{00B7} fadhlanel", 9.6 * sc * tx_scale, true, th.accent_hi, pad, fh - 23.0 * sc, fw - pad * 2.0, 18.0 * sc, 1);
             } else if s.active_tab == 1 {
                 let bg = if s.move_class { th.on_bg } else if hover == Hit::MoveClassToggle { th.btn_hov } else { th.card };
                 let bd = if s.move_class { th.accent } else { th.border };

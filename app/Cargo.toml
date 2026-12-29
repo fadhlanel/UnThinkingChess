@@ -1,10 +1,10 @@
 [package]
-name = "unchess"
-version = "2.3.0"
+name = "unthinkingchess"
+version = "2.3.4"
 edition = "2021"
 
 [[bin]]
-name = "UnChess"
+name = "UnThinkingChess"
 path = "src/main.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]

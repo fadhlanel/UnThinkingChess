@@ -3,7 +3,7 @@ app/target/
 *.zip
 *.xpi
 *.png
-!assets/unchess.png
+!assets/unthinkingchess.png
 *.log
 .netlify
 .DS_Store
