@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install --yes libsdl2-dev
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          target: x86_64-unknown-linux-gnu
+      - name: Build
+        run: cargo build --manifest-path app/Cargo.toml --release --target x86_64-unknown-linux-gnu
+      - name: Package
+        run: |
+          set -eu
+          dir="UnChess-linux-x86_64"
+          mkdir -p "$dir"
+          cp app/target/x86_64-unknown-linux-gnu/release/UnChess "$dir/UnChess"
+          cp -r assets ext tunnel "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UnChess-linux-x86_64
+          path: UnChess-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          target: x86_64-pc-windows-msvc
+      - name: Build
+        run: cargo build --manifest-path app/Cargo.toml --release --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = 'UnChess-windows-x86_64'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item 'app/target/x86_64-pc-windows-msvc/release/UnChess.exe' "$dir/UnChess.exe"
+          Copy-Item assets, ext, tunnel -Destination $dir -Recurse
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UnChess-windows-x86_64
+          path: UnChess-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" release-assets/* --generate-notes --repo "${{ github.repository }}"

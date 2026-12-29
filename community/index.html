@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UnChess — Community Forum</title>
+  <link rel="icon" type="image/svg+xml" href="/UnChess/assets/unchess.svg" />
+  <link rel="alternate icon" type="image/png" href="/UnChess/assets/unchess.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            display: ['Montserrat', 'Inter', 'sans-serif'],
+          },
+          colors: {
+            chessGreen: '#769656',
+            chessCream: '#eeeed2',
+            chessBtn: '#81b64c',
+            chessBtnHover: '#a3d160',
+            chessBtnShadow: '#457527',
+            chessDark: '#262421',
+            chessCard: '#21201d',
+            chessBorder: '#3d3a36',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    .chess-bg { background-color:#eeeed2; background-image:linear-gradient(45deg,#769656 25%,transparent 25%),linear-gradient(-45deg,#769656 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#769656 75%),linear-gradient(-45deg,transparent 75%,#769656 75%); background-size:160px 160px; background-position:0 0,0 80px,80px -80px,-80px 0; }
+    .chip.active { background:#81b64c; color:#fff; border-color:#457527; box-shadow:0 3px 0 0 #457527; }
+    .btn-3d { background:#81b64c; box-shadow:0 3px 0 0 #457527; transition:all 0.12s ease; }
+    .btn-3d:hover { background:#a3d160; }
+    .btn-3d:active { transform:translateY(2px); box-shadow:0 1px 0 0 #457527; }
+  </style>
+</head>
+<body class="min-h-screen chess-bg text-white antialiased flex flex-col">
+  <div class="min-h-screen flex flex-col bg-black/45">
+    <header class="border-b border-chessBorder bg-chessDark/95 backdrop-blur-sm sticky top-0 z-30">
+      <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3 sm:px-8">
+        <a href="/UnChess/" class="flex items-center gap-2.5 group">
+          <img src="/UnChess/assets/unchess.svg" alt="UnChess" class="h-10 w-10 rounded-lg" />
+          <span class="font-display text-xl font-extrabold tracking-tight text-white">
+            Un<span class="text-chessBtn">Chess</span>
+          </span>
+        </a>
+        <div class="flex items-center gap-2 sm:gap-3">
+          <a href="/UnChess/docs" class="inline-flex items-center gap-2 rounded-lg border border-chessBorder bg-chessCard px-3 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#312e2b] transition-colors">
+            <i class="fa-solid fa-book text-chessBtn"></i>
+            <span class="hidden sm:inline">Docs</span>
+          </a>
+          <a href="/UnChess/changelog" class="inline-flex items-center gap-2 rounded-lg border border-chessBorder bg-chessCard px-3 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#312e2b] transition-colors">
+            <i class="fa-solid fa-clock-rotate-left text-chessBtn"></i>
+            <span class="hidden sm:inline">Changelog</span>
+          </a>
+          <a href="/UnChess/community" class="inline-flex items-center gap-2 rounded-lg border border-chessBtn bg-chessBtn/15 px-3 py-2 text-xs sm:text-sm font-semibold text-chessBtnHover transition-colors">
+            <i class="fa-solid fa-users"></i>
+            <span class="hidden sm:inline">Community</span>
+          </a>
+          <a href="https://github.com/7r1ft/UnChess" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 rounded-lg border border-chessBorder bg-chessCard px-3 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#312e2b] transition-colors">
+            <i class="fa-brands fa-github text-base"></i>
+            <span class="hidden sm:inline">GitHub</span>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main class="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-8">
+      <!-- Forum List View -->
+      <div id="list-view" class="rounded-2xl border border-chessBorder bg-chessDark/95 p-7 sm:p-9 shadow-2xl">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-chessBorder pb-5">
+          <div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h1 class="font-display text-3xl font-extrabold">Community Forum</h1>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-chessBtn/40 bg-chessBtn/15 px-2.5 py-0.5 text-[11px] font-bold text-chessBtnHover">
+                <i class="fa-brands fa-github"></i> GitHub Issues
+              </span>
+            </div>
+            <p class="mt-1 text-sm text-neutral-400">Powered directly by <strong>7r1ft/UnChess</strong> GitHub Issues. Browse threads here, or post and reply on GitHub — no separate sign-in needed.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <select id="sort" aria-label="Sort threads" class="rounded-lg border border-chessBorder bg-chessCard px-3 py-2 text-xs font-semibold text-white">
+              <option value="newest">Newest</option>
+              <option value="popular">Most Popular</option>
+              <option value="discussed">Most Discussed</option>
+            </select>
+            <a id="new-issue-btn" href="https://github.com/7r1ft/UnChess/issues/new" target="_blank" rel="noopener noreferrer" class="btn-3d inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-extrabold text-white">
+              <i class="fa-solid fa-plus"></i> New Thread
+            </a>
+          </div>
+        </div>
+
+        <div class="mt-5 flex flex-wrap gap-2">
+          <button data-cat="All" class="chip active rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold">All</button>
+          <button data-cat="Help" class="chip rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold text-neutral-300">Help</button>
+          <button data-cat="Bug Report" class="chip rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold text-neutral-300">Bug Report</button>
+          <button data-cat="Suggestion" class="chip rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold text-neutral-300">Suggestion</button>
+          <button data-cat="Mods" class="chip rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold text-neutral-300">Mods</button>
+          <button data-cat="Themes" class="chip rounded-lg border border-chessBorder bg-chessCard px-3.5 py-1.5 text-xs font-bold text-neutral-300">Themes</button>
+        </div>
+
+        <div id="grid" class="mt-6 space-y-3">
+          <div class="rounded-xl border border-chessBorder bg-chessCard p-5 text-sm text-neutral-400">Loading threads from GitHub Issues…</div>
+        </div>
+      </div>
+
+      <!-- Inside-Thread Detail View -->
+      <div id="thread-view" class="hidden rounded-2xl border border-chessBorder bg-chessDark/95 p-7 sm:p-9 shadow-2xl">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <button id="back-btn" class="inline-flex items-center gap-2 rounded-lg border border-chessBorder bg-chessCard px-3.5 py-2 text-xs font-semibold hover:bg-[#312e2b]">
+            <i class="fa-solid fa-arrow-left"></i> Back to Forum
+          </button>
+          <a id="gh-thread-link" href="https://github.com/7r1ft/UnChess/issues" target="_blank" rel="noopener noreferrer" class="btn-3d inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold text-white">
+            <i class="fa-brands fa-github"></i> Reply on GitHub
+          </a>
+        </div>
+        <div id="thread-content" class="mt-5"></div>
+      </div>
+    </main>
+
+    <footer class="border-t border-chessBorder bg-chessDark/95">
+      <div class="mx-auto flex max-w-5xl flex-col sm:flex-row items-center justify-between gap-4 px-4 py-5 sm:px-8">
+        <div class="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+          <a href="https://discord.gg/QCfm2bWtbw" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2.5 rounded-lg border border-chessBorder bg-chessCard px-4 py-2 text-sm font-semibold text-white hover:border-[#5865F2] hover:bg-[#5865F2]/15 transition-colors">
+            <i class="fa-brands fa-discord text-lg text-[#5865F2]"></i>
+            <span>KX Team</span>
+          </a>
+          <a href="https://discord.gg/483rpFaKNR" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2.5 rounded-lg border border-chessBorder bg-chessCard px-4 py-2 text-sm font-semibold text-white hover:border-[#5865F2] hover:bg-[#5865F2]/15 transition-colors">
+            <i class="fa-brands fa-discord text-lg text-[#5865F2]"></i>
+            <span>7anon</span>
+          </a>
+        </div>
+        <p class="text-xs text-neutral-400">UnChess • Made by 7r1ft • 7r1ft/UnChess</p>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const REPO = '7r1ft/UnChess';
+      const CACHE_KEY = 'unchess_gh_issues_v1';
+      const grid = document.getElementById('grid');
+      const listView = document.getElementById('list-view');
+      const threadView = document.getElementById('thread-view');
+      const threadContent = document.getElementById('thread-content');
+      const ghThreadLink = document.getElementById('gh-thread-link');
+      const newIssueBtn = document.getElementById('new-issue-btn');
+
+      let cat = 'All';
+      let sort = 'newest';
+      let issues = [];
+
+      function esc(s) {
+        return String(s || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+      }
+      function fmtDate(iso) {
+        return iso ? String(iso).slice(0, 10) : '';
+      }
+      function labelNames(issue) {
+        return (issue.labels || []).map(l => String(l.name || ''));
+      }
+      function matchesCat(issue, c) {
+        if (c === 'All') return true;
+        const target = c.toLowerCase();
+        return labelNames(issue).some(n => {
+          const nl = n.toLowerCase();
+          if (nl === target) return true;
+          if (target === 'bug report' && (nl === 'bug' || nl.includes('bug'))) return true;
+          if (target === 'suggestion' && (nl === 'enhancement' || nl.includes('suggest') || nl.includes('feature'))) return true;
+          if (target === 'help' && (nl === 'question' || nl.includes('help'))) return true;
+          if (target === 'mods' && nl.includes('mod')) return true;
+          if (target === 'themes' && nl.includes('theme')) return true;
+          return false;
+        });
+      }
+      function reactionCount(issue) {
+        return (issue.reactions && issue.reactions.total_count) ? issue.reactions.total_count : 0;
+      }
+      function badgeCls(name) {
+        const nl = name.toLowerCase();
+        if (nl.includes('bug')) return 'text-[#ee6b5e] border-[#ee6b5e]/40 bg-[#ee6b5e]/15';
+        if (nl.includes('help') || nl === 'question') return 'text-[#749bbf] border-[#749bbf]/40 bg-[#749bbf]/15';
+        if (nl.includes('suggest') || nl === 'enhancement') return 'text-[#a3d160] border-[#81b64c]/40 bg-[#81b64c]/15';
+        if (nl.includes('mod')) return 'text-[#26c2a3] border-[#26c2a3]/40 bg-[#26c2a3]/15';
+        if (nl.includes('theme')) return 'text-[#f7c631] border-[#f7c631]/40 bg-[#f7c631]/15';
+        return 'text-neutral-300 border-chessBorder bg-chessDark';
+      }
+      function stateBadge(state) {
+        return state === 'closed'
+          ? '<span class="rounded-full border border-[#a371f7]/40 bg-[#a371f7]/15 px-2 py-0.5 text-[10px] font-bold text-[#c297ff]">Closed</span>'
+          : '<span class="rounded-full border border-chessBtn/40 bg-chessBtn/15 px-2 py-0.5 text-[10px] font-bold text-chessBtnHover">Open</span>';
+      }
+      function authorHtml(u) {
+        if (!u) return '<span class="text-neutral-400">Unknown</span>';
+        const login = esc(u.login || 'github-user');
+        const img = u.avatar_url
+          ? `<img src="${esc(u.avatar_url)}" alt="${login}" class="h-5 w-5 rounded-full border border-chessBorder" />`
+          : '<i class="fa-brands fa-github text-neutral-400"></i>';
+        return `<a href="https://github.com/${login}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="inline-flex items-center gap-1.5 hover:text-chessBtnHover hover:underline">${img}<strong class="text-neutral-200 hover:text-chessBtnHover">${login}</strong></a>`;
+      }
+
+      function renderList() {
+        const items = issues
+          .filter(it => matchesCat(it, cat))
+          .sort((a, b) => sort === 'popular'
+            ? reactionCount(b) - reactionCount(a)
+            : sort === 'discussed'
+            ? (b.comments || 0) - (a.comments || 0)
+            : new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+        const newUrl = cat === 'All'
+          ? `https://github.com/${REPO}/issues/new`
+          : `https://github.com/${REPO}/issues/new?labels=${encodeURIComponent(cat)}`;
+        newIssueBtn.href = newUrl;
+
+        if (!items.length) {
+          grid.innerHTML = `<div class="rounded-xl border border-chessBorder bg-chessCard p-8 text-center text-sm text-neutral-400">No GitHub Issues found in <strong>${esc(cat)}</strong>. <a href="${esc(newUrl)}" target="_blank" rel="noopener noreferrer" class="text-chessBtnHover font-semibold hover:underline">Open one on GitHub</a>.</div>`;
+          return;
+        }
+        grid.innerHTML = items.map(it => {
+          const labels = labelNames(it).slice(0, 3)
+            .map(n => `<span class="rounded-full border px-2 py-0.5 text-[11px] font-bold ${badgeCls(n)}">${esc(n)}</span>`)
+            .join('');
+          return `
+            <a href="#issue/${it.number}" class="block rounded-xl border border-chessBorder bg-chessCard p-5 hover:border-chessBtn transition-colors">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2 mb-1.5">
+                    ${stateBadge(it.state)}
+                    ${labels}
+                    <h2 class="font-display text-base font-bold text-white truncate">#${it.number} ${esc(it.title)}</h2>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
+                    ${authorHtml(it.user)}
+                    <span>• ${fmtDate(it.created_at)}</span>
+                  </div>
+                </div>
+                <div class="flex shrink-0 items-center gap-3 text-xs text-neutral-400">
+                  <span title="Reactions"><i class="fa-solid fa-thumbs-up text-chessBtn mr-1"></i>${reactionCount(it)}</span>
+                  <span title="Comments"><i class="fa-solid fa-comment mr-1"></i>${it.comments || 0}</span>
+                </div>
+              </div>
+            </a>`;
+        }).join('');
+      }
+
+      async function openIssue(num) {
+        listView.classList.add('hidden');
+        threadView.classList.remove('hidden');
+        ghThreadLink.href = `https://github.com/${REPO}/issues/${num}#issuecomment-new`;
+        threadContent.innerHTML = '<div class="rounded-xl border border-chessBorder bg-chessCard p-6 text-sm text-neutral-400">Loading issue #' + esc(num) + '…</div>';
+
+        let issue = issues.find(x => String(x.number) === String(num));
+        try {
+          if (!issue) {
+            const r = await fetch(`https://api.github.com/repos/${REPO}/issues/${num}`);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            issue = await r.json();
+          }
+          const cr = await fetch(`https://api.github.com/repos/${REPO}/issues/${num}/comments?per_page=100`);
+          const comments = cr.ok ? await cr.json() : [];
+          const labels = labelNames(issue)
+            .map(n => `<span class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${badgeCls(n)}">${esc(n)}</span>`)
+            .join('');
+          const cHtml = comments.length
+            ? comments.map(c => `
+                <article class="rounded-xl border border-chessBorder bg-chessCard p-4">
+                  <div class="flex items-center justify-between text-xs text-neutral-400 mb-2">
+                    ${authorHtml(c.user)}
+                    <span>${fmtDate(c.created_at)}</span>
+                  </div>
+                  <pre class="whitespace-pre-wrap font-sans text-sm text-neutral-300 leading-relaxed">${esc(c.body || '')}</pre>
+                </article>`).join('')
+            : '<p class="text-sm text-neutral-500">No comments yet. Click <strong>Reply on GitHub</strong> to join the discussion.</p>';
+
+          threadContent.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2 mb-2">
+              ${stateBadge(issue.state)}
+              ${labels}
+            </div>
+            <h1 class="font-display text-2xl font-extrabold text-white">#${issue.number} ${esc(issue.title)}</h1>
+            <div class="mt-2 flex flex-wrap items-center gap-3 text-xs text-neutral-400">
+              ${authorHtml(issue.user)}
+              <span>• ${fmtDate(issue.created_at)}</span>
+              <span>• <i class="fa-solid fa-thumbs-up text-chessBtn mr-1"></i>${reactionCount(issue)}</span>
+            </div>
+            <div class="mt-5 rounded-xl border border-chessBorder bg-chessCard p-5">
+              <pre class="whitespace-pre-wrap font-sans text-sm text-neutral-200 leading-relaxed">${esc(issue.body || 'No description provided.')}</pre>
+            </div>
+            <h2 class="mt-6 mb-3 font-display text-lg font-bold">Comments (${comments.length})</h2>
+            <div class="space-y-3">${cHtml}</div>`;
+        } catch (err) {
+          threadContent.innerHTML = `<div class="rounded-xl border border-chessBorder bg-chessCard p-6 text-sm text-neutral-300">Could not load issue #${esc(num)}. <a class="text-chessBtnHover underline" href="https://github.com/${REPO}/issues/${esc(num)}" target="_blank" rel="noopener noreferrer">Open it directly on GitHub</a>.</div>`;
+        }
+      }
+
+      function handleHash() {
+        const m = /^#issue\/(\d+)$/.exec(location.hash);
+        if (m) openIssue(m[1]);
+        else {
+          threadView.classList.add('hidden');
+          listView.classList.remove('hidden');
+        }
+      }
+
+      async function loadIssues() {
+        try {
+          const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+          if (cached && Array.isArray(cached.data) && Date.now() - cached.ts < 120000) {
+            issues = cached.data;
+            renderList();
+            handleHash();
+            return;
+          }
+        } catch (_) {}
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 6000);
+          const r = await fetch(`https://api.github.com/repos/${REPO}/issues?state=all&per_page=50`, {
+            signal: ctrl.signal,
+            headers: { Accept: 'application/vnd.github+json' },
+          });
+          clearTimeout(t);
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          const data = await r.json();
+          issues = Array.isArray(data) ? data.filter(x => !x.pull_request) : [];
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: issues }));
+          renderList();
+          handleHash();
+        } catch (_) {
+          grid.innerHTML = `<div class="rounded-xl border border-chessBorder bg-chessCard p-6 text-sm text-neutral-300">Could not load GitHub Issues right now (rate limit or offline). <a class="text-chessBtnHover underline" href="https://github.com/${REPO}/issues" target="_blank" rel="noopener noreferrer">Browse Issues on GitHub</a>.</div>`;
+        }
+      }
+
+      document.getElementById('back-btn').onclick = () => { location.hash = ''; };
+      document.getElementById('sort').onchange = (e) => { sort = e.target.value; renderList(); };
+      document.querySelectorAll('.chip').forEach(btn => {
+        btn.onclick = () => {
+          document.querySelectorAll('.chip').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          cat = btn.dataset.cat;
+          renderList();
+        };
+      });
+      window.addEventListener('hashchange', handleHash);
+      loadIssues();
+    })();
+  </script>
+</body>
+</html>

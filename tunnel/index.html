@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UnChess Tunnel</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #1b1a17; color: #eee9d9; font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .01em; }
+  #conn { font-size: 12px; color: #b9b6aa; }
+  #conn.ok { color: #81b64c; }
+  #conn.bad { color: #e0524f; }
+  #board { width: 100%; aspect-ratio: 1; display: grid; grid-template-columns: repeat(8, 1fr); border-radius: 6px; overflow: hidden; border: 1px solid #3e3c36; }
+  .sq { display: grid; place-items: center; font-size: clamp(18px, 5.5vw, 36px); line-height: 1; user-select: none; }
+  .sq.light { background: #eeeed2; color: #1b1a17; }
+  .sq.dark { background: #769656; color: #1b1a17; }
+  .sq.from { box-shadow: inset 0 0 0 99px rgba(255, 214, 64, .45); }
+  .sq.to { box-shadow: inset 0 0 0 99px rgba(129, 182, 76, .55); }
+  .white-piece { text-shadow: 0 1px 1px #555; }
+  .black-piece { text-shadow: 0 1px 1px #eee; }
+  .panel { background: #24231f; border: 1px solid #3e3c36; border-radius: 6px; padding: 12px; display: grid; gap: 8px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
+  .row span:first-child { color: #92908c; }
+  #best { font-size: 22px; font-weight: 700; color: #81b64c; }
+  .bar { height: 8px; background: #161512; border-radius: 4px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 50%; background: #eee9d9; }
+  ol { margin: 0; padding-left: 18px; font-size: 13px; color: #ceccc8; }
+  ol li { padding: 2px 0; }
+  ol li b { color: #81b64c; }
+  .empty, .error { color: #92908c; font-size: 13px; }
+  .error { color: #e0524f; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>UnChess Tunnel</h1>
+    <span id="conn">Connecting…</span>
+  </header>
+
+  <div id="board" role="img" aria-label="Chess board"></div>
+
+  <section class="panel" aria-live="polite">
+    <div class="row"><span>Best move</span><span id="best">…</span></div>
+    <div class="row"><span>Evaluation</span><span id="eval">0.00</span></div>
+    <div class="bar" aria-hidden="true"><i id="evalbar"></i></div>
+    <div class="row"><span>Engine</span><span id="engine">builtin</span></div>
+    <div class="row"><span>Status</span><span id="status">Waiting…</span></div>
+  </section>
+
+  <section class="panel">
+    <div class="row"><span>Lines</span><span></span></div>
+    <ol id="lines"><li class="empty">No analysis yet.</li></ol>
+  </section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var token = new URLSearchParams(location.search).get('token') || '__TOKEN__';
+  var boardEl = document.getElementById('board');
+  var connEl = document.getElementById('conn');
+  var bestEl = document.getElementById('best');
+  var evalEl = document.getElementById('eval');
+  var barEl = document.getElementById('evalbar');
+  var engEl = document.getElementById('engine');
+  var statusEl = document.getElementById('status');
+  var linesEl = document.getElementById('lines');
+  var pieces = { p: '\u265F', n: '\u265E', b: '\u265D', r: '\u265C', q: '\u265B', k: '\u265A' };
+  var ws = null;
+  var retry = 0;
+
+  function setConn(text, cls) { connEl.textContent = text; connEl.className = cls || ''; }
+
+  function parseFen(fen) {
+    var out = [];
+    if (!fen) return out;
+    var placement = fen.split(' ')[0];
+    var rows = placement.split('/');
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      for (var i = 0; i < row.length; i++) {
+        var ch = row[i];
+        if (ch >= '1' && ch <= '8') {
+          for (var e = 0; e < Number(ch); e++) out.push(null);
+        } else {
+          var white = ch === ch.toUpperCase();
+          var glyph = pieces[ch.toLowerCase()] || '';
+          out.push({ glyph: glyph, white: white });
+        }
+      }
+    }
+    return out;
+  }
+
+  function render(data) {
+    var fen = data.fen || '';
+    var cells = parseFen(fen);
+    var flipped = data.my_color === 'b';
+    var fromSq = -1, toSq = -1;
+    if (data.best_move && data.best_move.length >= 4) {
+      fromSq = (data.best_move.charCodeAt(1) - 49) * 8 + (data.best_move.charCodeAt(0) - 97);
+      toSq = (data.best_move.charCodeAt(3) - 49) * 8 + (data.best_move.charCodeAt(2) - 97);
+    }
+    boardEl.innerHTML = '';
+    for (var i = 0; i < 64; i++) {
+      var sq = flipped ? 63 - i : i;
+      var f = sq % 8, r = Math.floor(sq / 8);
+      var light = (f + r) % 2 === 0;
+      var d = document.createElement('div');
+      d.className = 'sq ' + (light ? 'light' : 'dark');
+      if (sq === fromSq) d.classList.add('from');
+      if (sq === toSq) d.classList.add('to');
+      var piece = cells[(7 - r) * 8 + f];
+      if (piece) {
+        d.textContent = piece.glyph;
+        d.classList.add(piece.white ? 'white-piece' : 'black-piece');
+      }
+      boardEl.appendChild(d);
+    }
+    bestEl.textContent = data.best_move || '…';
+    evalEl.textContent = data.eval || '0.00';
+    engEl.textContent = data.engine || 'builtin';
+    statusEl.textContent = data.status || (data.tab_active ? 'Live' : 'Waiting…');
+    var pct = typeof data.eval_pct === 'number' ? data.eval_pct : 50;
+    barEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    var lines = data.lines || [];
+    if (!lines.length) {
+      linesEl.innerHTML = '<li class="empty">No analysis yet.</li>';
+    } else {
+      linesEl.innerHTML = '';
+      lines.forEach(function (ln, idx) {
+        var li = document.createElement('li');
+        var b = document.createElement('b');
+        b.textContent = (idx + 1) + '. ' + (ln.mv || '');
+        li.appendChild(b);
+        li.appendChild(document.createTextNode('  ' + (ln.eval || '') + (ln.pv ? '  ' + ln.pv : '')));
+        linesEl.appendChild(li);
+      });
+    }
+  }
+
+  function connect() {
+    var wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    // Probe HTTP JSON endpoint; if server supports SSE, fall back to polling.
+    ws = null;
+    poll();
+  }
+
+  function poll() {
+    var url = '/tunnel/state?token=' + encodeURIComponent(token);
+    fetch(url, { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (data) {
+        retry = 0;
+        setConn('Live', 'ok');
+        render(data);
+        setTimeout(poll, 350);
+      })
+      .catch(function (err) {
+        retry = Math.min(retry + 1, 6);
+        setConn('Disconnected (' + err.message + ')', 'bad');
+        setTimeout(poll, 500 * retry);
+      });
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+app/target/
+*.exe
+*.zip
+*.xpi
+*.png
+!assets/unchess.png
+*.log
+.netlify
+.DS_Store
+Thumbs.db
+
+tools/

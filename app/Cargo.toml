@@ -1,0 +1,16 @@
+[package]
+name = "unchess"
+version = "2.3.0"
+edition = "2021"
+
+[[bin]]
+name = "UnChess"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sdl2 = "0.37"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
