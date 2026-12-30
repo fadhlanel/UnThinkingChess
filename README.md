@@ -18,7 +18,7 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 **Connect a phone** — Choose Web LAN and open Share on the host board. Scan the QR code or type the displayed address and enter the six-digit PIN. The server tries port 8787 first and picks a free port if needed. The copied link includes the PIN. Use only a trusted network because LAN traffic uses plain HTTP. Switching to Overlay or closing the app ends sharing. Web Local is loopback only.
 
-![Version](https://img.shields.io/badge/version-v2.4.0-81b64c?style=flat-square&labelColor=262421)
+![Version](https://img.shields.io/github/v/release/fadhlanel/UnThinkingChess?style=flat-square&color=eeeeee&labelColor=171717)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-769656?style=flat-square&labelColor=262421)
 ![Linux](https://img.shields.io/badge/Linux-x86%20%7C%20x64%20SDL2-456b2e?style=flat-square&labelColor=262421)
 ![Sites](https://img.shields.io/badge/sites-Chess.com%20%7C%20Lichess%20%7C%20Duolingo-456b2e?style=flat-square&labelColor=262421)
@@ -76,6 +76,12 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
    - **Helium / Chrome / Edge / Brave**: `chrome://extensions` → **Developer mode** → **Load unpacked** → select `ext\`.
    - **Zen / Firefox**: `about:debugging` → **This Firefox** → **Load Temporary Add-on** → select `ext-ff\manifest.json`.
 3. Open a game on **Chess.com**, **Lichess.org**, or **Duolingo Chess**.
+
+## Automatic releases
+
+Every push to main publishes one GitHub Release after all four Windows and Linux builds pass. The workflow uses the package version in app/Cargo.toml as a baseline and adds the number of first-parent commits since that version change to the patch number. For example, the next single-commit push after v2.5.0 produces v2.5.1. A push containing multiple commits can skip patch numbers. Set a higher baseline in Cargo.toml to start a new version series.
+
+The build jobs apply the calculated version before compilation, so the executables, update manifests and Linux packages match their tag. No extra commit or manual tag is required.
 
 ## Build from Source
 
