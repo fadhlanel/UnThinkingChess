@@ -1,6 +1,6 @@
 [package]
 name = "unthinkingchess"
-version = "2.3.5"
+version = "2.4.0"
 edition = "2021"
 
 [[bin]]
@@ -14,3 +14,8 @@ sdl2 = "0.37"
 opt-level = 3
 lto = true
 strip = true
+
+[dependencies]
+tiny_http = "0.12"
+getrandom = "0.2"
+serde_json = "1"

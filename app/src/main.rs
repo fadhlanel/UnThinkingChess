@@ -1,10 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-#[cfg(target_os = "windows")]
 mod chess;
+mod display;
 #[cfg(target_os = "windows")]
 mod discord;
-#[cfg(target_os = "windows")]
 mod engine;
 #[cfg(target_os = "windows")]
 mod mods;
@@ -55,6 +54,7 @@ use std::time::Duration;
 
 use crate::chess::{self, Color, Line, Move, PieceKind, Position};
 use crate::discord;
+use crate::display;
 use crate::engine;
 use crate::mods;
 use crate::openings::{self, Category};
@@ -67,36 +67,10 @@ use crate::win::*;
 const PORT: u16 = 47821;
 const EXT_ID: &str = "acjimjgicjhodpccndppppppbhonhloj";
 const TAB_STALE_MS: u64 = 12000;
-const TUNNEL_HTML: &str = include_str!("../../tunnel/index.html");
-static TUNNEL_TOKEN: OnceLock<String> = OnceLock::new();
-
-fn tunnel_token() -> &'static str {
-    TUNNEL_TOKEN.get_or_init(|| {
-        let t = unsafe { GetTickCount64() } ^ ((std::process::id() as u64) << 32);
-        format!("{t:016x}")
-    })
-}
-
-fn write_tunnel_token(token: &str) {
-    let Ok(local) = std::env::var("LOCALAPPDATA") else { return; };
-    let dir = std::path::PathBuf::from(local).join("UnChess");
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("tunnel.token"), format!("{token}\n"));
-}
-
 fn request_target(head: &str) -> Option<&str> {
     let mut parts = head.lines().next()?.split_whitespace();
     let _method = parts.next()?;
     parts.next()
-}
-
-fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
-    let (_, query) = target.split_once('?')?;
-    for pair in query.split('&') {
-        let (k, v) = pair.split_once('=')?;
-        if k == key { return Some(v); }
-    }
-    None
 }
 
 fn tunnel_json(value: &str) -> String {
@@ -118,10 +92,13 @@ fn tunnel_json(value: &str) -> String {
 }
 
 fn tunnel_state() -> String {
+    if !TAB_VISIBLE.load(Ordering::Relaxed) || unsafe { GetTickCount64() }.saturating_sub(LAST_DOM_MS.load(Ordering::Relaxed)) > TAB_STALE_MS {
+        return r#"{"status":"Keep the game visible in a separate window"}"#.into();
+    }
     let st = app().lock().unwrap();
     let best = st.state.rows.first().map(|r| r.mv.as_str()).unwrap_or("");
     let lines = st.state.rows.iter().map(|r| format!("{{\"mv\":{},\"eval\":{},\"pv\":{}}}", tunnel_json(&r.mv), tunnel_json(&r.eval), tunnel_json(&r.pv))).collect::<Vec<_>>().join(",");
-    format!("{{\"fen\":{},\"best_move\":{},\"eval\":{},\"eval_pct\":{},\"engine\":{},\"status\":{},\"tab_active\":{},\"my_color\":{},\"lines\":[{}]}}", tunnel_json(&st.state.fen), tunnel_json(best), tunnel_json(&st.state.head_eval), st.state.eval_white_pct, tunnel_json(&st.state.engine_mode), tunnel_json(&st.state.status), st.tab_active, tunnel_json(&st.state.my_color), lines)
+    format!("{{\"fen\":{},\"best_move\":{},\"eval\":{},\"eval_pct\":{},\"engine\":{},\"status\":{},\"tab_active\":{},\"my_color\":{},\"lines\":[{}]}}", tunnel_json(&st.state.fen), tunnel_json(best), tunnel_json(&st.state.head_eval), st.state.eval_white_pct, tunnel_json(&engine::label(st.state.human_elo)), tunnel_json(&st.state.status), st.tab_active, tunnel_json(&st.state.my_color), lines)
 }
 
 #[derive(Clone, Copy)]
@@ -368,7 +345,7 @@ fn render_all(force: bool) {
     SURFS.with(|cell| {
         let mut surfs = cell.borrow_mut();
         unsafe {
-            ui::render_arrows(&mut surfs.0, ah, &s, sc, show_ok && !s.arrows.is_empty() || (show_ok && s.badge.active));
+            ui::render_arrows(&mut surfs.0, ah, &s, sc, show_ok && display::mode() == 0 && (!s.arrows.is_empty() || s.badge.active));
             ui::render_panel(&mut surfs.1, ph, &s, sc, hover, show_ok, pmoved);
             ui::render_fab(&mut surfs.2, fh, &s, sc, fhover, show_ok, fmoved);
         }
@@ -554,9 +531,7 @@ fn handle_payload(body: &str) -> Option<String> {
 }
 
 fn serve_http() {
-    let bind_host = if std::env::var("UNCHESS_TUNNEL_LAN").ok().as_deref() == Some("1") { "0.0.0.0" } else { "127.0.0.1" };
-    let Ok(listener) = TcpListener::bind((bind_host, PORT)) else { return; };
-    write_tunnel_token(tunnel_token());
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) else { return; };
     for mut stream in listener.incoming().flatten() {
         std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
@@ -592,21 +567,15 @@ fn serve_http() {
             let path = target.split_once('?').map(|(p, _)| p).unwrap_or(target);
             let (code, status, reply, content_type) = if head.starts_with("OPTIONS ") {
                 (204, "No Content", None, "application/json")
-            } else if head.starts_with("GET ") && path == "/tunnel" {
-                let valid = query_param(target, "token") == Some(tunnel_token());
-                if valid { (200, "OK", Some(TUNNEL_HTML.replace("__TOKEN__", tunnel_token())), "text/html; charset=utf-8") } else { (403, "Forbidden", None, "text/plain") }
-            } else if head.starts_with("GET ") && path == "/tunnel/state" {
-                let valid = query_param(target, "token") == Some(tunnel_token());
-                if valid { (200, "OK", Some(tunnel_state()), "application/json") } else { (403, "Forbidden", None, "application/json") }
-            } else if head.starts_with("GET ") && head.contains("/unchess-local/mods") {
+            } else if head.starts_with("GET ") && path.starts_with("/unchess-local/mods") {
                 (200, "OK", handle_payload("__MODS__"), "application/json")
-            } else if head.starts_with("GET ") && head.contains("/unchess-local/theme") {
+            } else if head.starts_with("GET ") && path.starts_with("/unchess-local/theme") {
                 (200, "OK", handle_payload("__THEME__"), "application/json")
-            } else if head.starts_with("GET ") && head.contains("/unchess-local/rpc") {
+            } else if head.starts_with("GET ") && path.starts_with("/unchess-local/rpc") {
                 (200, "OK", handle_payload("__RPC__"), "application/json")
-            } else if head.starts_with("GET ") && head.contains("/unchess-local/") {
+            } else if head.starts_with("GET ") && path.starts_with("/unchess-local/") {
                 (200, "OK", handle_payload("__STATUS__"), "application/json")
-            } else if head.starts_with("POST ") && head.contains("/unchess-local/") {
+            } else if head.starts_with("POST ") && path.starts_with("/unchess-local/") {
                 match handle_payload(&body) {
                     Some(r) => (200, "OK", Some(r), "application/json"),
                     None => (204, "No Content", None, "application/json"),
@@ -700,7 +669,8 @@ fn engine_loop() {
             losses.clear();
             counts = ClassCounts::default();
         }
-        if !bfg { continue; }
+        if !bfg && display::mode() == 0 { continue; }
+        let engine_path = sf_path.clone();
         let engine = engine::Engine::new(engine::EngineConfig {
             kind: engine::EngineKind::parse(&eng_mode),
             stockfish_path: Some(sf_path).filter(|p| !p.trim().is_empty()),
@@ -810,13 +780,14 @@ fn engine_loop() {
         }
 
         let active_turn = enabled && (my_turn || show_opp);
-        let eff_d = match human_elo { 100 => 2, 300 => 3, 500 => 4, 800 | 1000 => 5, _ => depth };
-        // Generous budget so iterative deepening finishes full depth deterministically (no arrow flip after blunder)
-        let eff_ms = match human_elo { 100 | 300 => 120, 500 | 800 => 200, _ => 450 };
-        let search_key = pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
+        let (eff_d, eff_ms) = engine::limits(human_elo, depth);
+        use std::hash::{Hash, Hasher};
+        let mut config = std::collections::hash_map::DefaultHasher::new();
+        (human_elo, &engine_path).hash(&mut config);
+        let search_key = config.finish() ^ pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
 
         let mut lines = if active_turn || mc_en {
-            if cached_key == search_key && !cached_lines.is_empty() {
+            if cached_key == search_key && (!cached_lines.is_empty() || human_elo == 0) {
                 cached_lines.clone()
             } else {
                 let found = engine.search(&pos, eff_d, eff_ms);
@@ -829,7 +800,7 @@ fn engine_loop() {
                     std::thread::sleep(Duration::from_millis(delay));
                 }
                 prev_class = if mc_en {
-                    if eff_d >= 7 { found.clone() } else { engine.search(&pos, 7, 450) }
+                    if eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
                 } else {
                     Vec::new()
                 };
@@ -862,7 +833,7 @@ fn engine_loop() {
         for (i, l) in lines.iter_mut().enumerate() { l.rank = (i + 1) as i32; }
 
         // Optional opening book override promoted cleanly to #1
-        if active_turn && !lines.is_empty() {
+        if active_turn && human_elo != 0 && !lines.is_empty() {
             if let Some(bmv) = openings::lookup(&pos, bcat, bidx) {
                 if let Some(p) = lines.iter().position(|l| l.mv == bmv) {
                     let mut ch = lines.remove(p);
@@ -944,6 +915,7 @@ fn engine_loop() {
 
         {
             let mut st = app().lock().unwrap();
+            if st.state.human_elo != human_elo || st.state.stockfish_path != engine_path { continue; }
             st.state.site = site;
             st.state.my_turn = my_turn;
             st.state.panel_x = (bbox.x + bbox.cell * 8) as f64 / sc + 12.0;
@@ -957,7 +929,9 @@ fn engine_loop() {
             st.state.eval_white_pct = eval_wp;
             st.state.head_eval = rows.first().map(|r| r.eval.clone()).unwrap_or_default();
             st.state.subtitle = if my_turn { "BEST MOVES".into() } else { "OPPONENT MOVES".into() };
-            st.state.status = if !enabled {
+            st.state.status = if active_turn && human_elo == 0 && rows.is_empty() && !pos.legal_moves().is_empty() {
+                "Stockfish unavailable - check path".into()
+            } else if !enabled {
                 "Cheats paused \u{2014} enable in Home tab".into()
             } else if !my_turn && !show_opp {
                 format!("Playing {} \u{00B7} Waiting for your move\u{2026}", st.state.my_color)
@@ -1016,7 +990,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.set_hotkey_ui, fx, fy) { return Hit::SetHotkeyUi; }
         if ui::in_rect(&b.set_hotkey_pause, fx, fy) { return Hit::SetHotkeyPause; }
         if ui::in_rect(&b.set_hotkey_hide, fx, fy) { return Hit::SetHotkeyHide; }
-        if ui::in_rect(&b.set_engine_mode, fx, fy) { return Hit::SetEngineMode; }
+        if ui::in_rect(&b.set_display, fx, fy) { return Hit::SetDisplay; }
         if ui::in_rect(&b.set_sf_path, fx, fy) { return Hit::SetStockfishPath; }
         if ui::in_rect(&b.set_reset, fx, fy) { return Hit::SetReset; }
     } else if s_snap.active_tab == 3 {
@@ -1123,6 +1097,23 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 open_url("https://github.com/fadhlanel/UnThinkingChess");
                 return 0;
             }
+            if t == Hit::SetDisplay {
+                match display::cycle(tunnel_state) {
+                    Ok(Some(url)) => {
+                        app().lock().unwrap().state.visible = false;
+                        copy_clipboard(&url);
+                        open_url(&url);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        display::reset();
+                        MessageBoxW(hwnd, wide(&format!("Web unavailable. Returned to Overlay. {error}")).as_ptr(), wide("UnThinkingChess").as_ptr(), 0);
+                    }
+                }
+                wake_engine();
+                render_all(true);
+                return 0;
+            }
             if t == Hit::SetThemeCustom {
                 if let Some(path) = pick_file(hwnd, "Load Custom Theme", &[("Theme Files (*.json;*.txt)", "*.json;*.txt"), ("All Files", "*.*")]) {
                     let mut st = app().lock().unwrap();
@@ -1216,10 +1207,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::SetHotkeyUi => { st.state.bind_pending = if st.state.bind_pending == 0 { usize::MAX } else { 0 }; }
                     Hit::SetHotkeyPause => { st.state.bind_pending = if st.state.bind_pending == 1 { usize::MAX } else { 1 }; }
                     Hit::SetHotkeyHide => { st.state.bind_pending = if st.state.bind_pending == 2 { usize::MAX } else { 2 }; }
-                    Hit::SetEngineMode => {
-                        st.state.engine_mode = if st.state.engine_mode == "stockfish" { "builtin".into() } else { "stockfish".into() };
-                        settings::save(&st.state);
-                    }
+                    Hit::SetDisplay => unreachable!(),
                     Hit::SetReset => {
                         st.state.theme_idx = 0;
                         st.state.custom_theme_path.clear();
@@ -1231,6 +1219,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         st.state.hotkey_hide = 0x79;
                         st.state.engine_mode = "builtin".into();
                         st.state.stockfish_path.clear();
+                        st.state.human_elo = 1600;
+                        display::reset();
                         st.state.bind_pending = usize::MAX;
                         settings::save(&st.state);
                     }
@@ -1266,10 +1256,13 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::Pv => st.state.show_pv = !st.state.show_pv,
                     Hit::EvalBar => st.state.show_eval = !st.state.show_eval,
                     Hit::Depth => st.state.depth = match st.state.depth { 6 => 7, 7 => 8, 8 => 9, _ => 6 },
-                    Hit::Human => st.state.human_elo = match st.state.human_elo {
-                        0 => 100, 100 => 300, 300 => 500, 500 => 800, 800 => 1000,
-                        1000 => 1200, 1200 => 1600, 1600 => 2000, _ => 0,
-                    },
+                    Hit::Human => {
+                        st.state.human_elo = engine::next_level(st.state.human_elo);
+                        st.state.engine_mode = if st.state.human_elo == 0 { "stockfish" } else { "builtin" }.into();
+                        st.state.rows.clear();
+                        st.state.arrows.clear();
+                        settings::save(&st.state);
+                    }
                     Hit::PickerBtn => st.state.picker_open = !st.state.picker_open,
                     Hit::PkAuto => { st.state.book_cat = Category::Auto; st.state.book_idx = 0; st.state.picker_open = false; }
                     Hit::PkGambit => { st.state.book_cat = Category::Gambit; st.state.book_idx = 0; }

@@ -1,32 +1,85 @@
-use sdl2::event::Event;
-use sdl2::keyboard::Keycode;
-use sdl2::pixels::Color;
-use sdl2::rect::Rect;
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use crate::{chess, display, engine};
+use sdl2::{event::Event, keyboard::Keycode, pixels::Color, rect::Rect};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::sync::{atomic::{AtomicI32, Ordering}, Mutex};
 use std::time::{Duration, Instant};
+use tiny_http::{Method, Response, Server};
 
-const HOST: &str = "127.0.0.1:47821";
-const W: u32 = 460;
-const H: u32 = 170;
+static LEVEL: AtomicI32 = AtomicI32::new(1600);
+static BOARD: Mutex<Option<(String, bool, Instant)>> = Mutex::new(None);
+static RESULT: Mutex<Value> = Mutex::new(Value::Null);
 
-fn get(path: &str) -> Option<String> {
-    let mut stream = TcpStream::connect_timeout(&HOST.parse().ok()?, Duration::from_millis(250)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(350))).ok()?;
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").ok()?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).ok()?;
-    response.split_once("\r\n\r\n").map(|(_, body)| body.to_owned())
+fn snapshot() -> Value {
+    let level = LEVEL.load(Ordering::Relaxed);
+    let mut result = RESULT.lock().unwrap().clone();
+    if result["level"] != level {
+        result = json!({"status":"Waiting for board"});
+    }
+    result["engine"] = json!(engine::label(level));
+    result
 }
 
-fn field(body: &str, name: &str) -> String {
-    let needle = format!("\"{name}\":");
-    let Some(start) = body.find(&needle).map(|i| i + needle.len()) else { return "-".into() };
-    let rest = body[start..].trim_start();
-    if let Some(value) = rest.strip_prefix('"') {
-        value.split('"').next().unwrap_or("-").to_owned()
-    } else {
-        rest.split([',', '}']).next().unwrap_or("-").trim().to_owned()
+fn state() -> String { snapshot().to_string() }
+
+fn receive(server: Server) {
+    for mut req in server.incoming_requests() {
+        let body = match (req.method().clone(), req.url().to_owned().as_str()) {
+            (Method::Post, "/unchess-local/dom") => {
+                let msg: Value = serde_json::from_reader(req.as_reader().take(65536)).unwrap_or_default();
+                let mut board = BOARD.lock().unwrap();
+                match msg["kind"].as_str() {
+                    Some("tab_hidden") => *board = None,
+                    Some("dom_sync") => {
+                        *board = msg["fen"].as_str()
+                            .filter(|_| msg["coachBlocked"] != true)
+                            .map(|fen| (fen.to_owned(), msg["myColor"] == "b", Instant::now()));
+                    }
+                    _ => {}
+                }
+                "{}".into()
+            }
+            (Method::Get, "/unchess-local/status") => state(),
+            (Method::Get, "/unchess-local/mods") => r#"{"mods":[]}"#.into(),
+            _ => { let _ = req.respond(Response::empty(404)); continue; }
+        };
+        let _ = req.respond(Response::from_string(body)
+            .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap()));
+    }
+}
+
+fn analyze() {
+    let mut previous = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(80));
+        let level = LEVEL.load(Ordering::Relaxed);
+        let board = BOARD.lock().unwrap().clone()
+            .filter(|(_, _, t)| t.elapsed().as_secs() < 12)
+            .map(|(fen, black, _)| (fen, black, level));
+        if board == previous { continue; }
+        previous = board.clone();
+        *RESULT.lock().unwrap() = Value::Null;
+        let Some((fen, black, _)) = board else { continue };
+        let Some(pos) = chess::Position::from_fen(&fen) else { continue };
+        let kind = if level == 0 { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin };
+        let engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
+        let (depth, ms) = engine::limits(level, 8);
+        let lines = engine.search(&pos, depth, ms);
+        let rows: Vec<_> = lines.iter().map(|l| json!({
+            "mv": l.mv.uci(), "eval": chess::format_eval(l.cp, l.mate),
+            "pv": l.pv.iter().map(|m| m.uci()).collect::<Vec<_>>().join(" ")
+        })).collect();
+        let status = if !rows.is_empty() { "Live" } else if pos.legal_moves().is_empty() {
+            "Game over"
+        } else { "Stockfish unavailable" };
+        let win = lines.first().map_or(50.0, |l| l.win);
+        *RESULT.lock().unwrap() = json!({
+            "level":level, "status":status, "fen":pos.to_fen(), "tab_active":true,
+            "my_color":if black { "Black" } else { "White" },
+            "eval_pct":if pos.turn == chess::Color::White { win } else { 100.0-win },
+            "best_move":rows.first().map(|r| &r["mv"]), "eval":rows.first().map(|r| &r["eval"]),
+            "lines":rows
+        });
     }
 }
 
@@ -66,25 +119,63 @@ fn text(canvas: &mut sdl2::render::Canvas<sdl2::video::Window>, value: &str, x: 
 }
 
 pub fn run() -> Result<(), String> {
+    let server = Server::http("127.0.0.1:47821").map_err(|e| e.to_string())?;
+    std::thread::spawn(move || receive(server));
+    std::thread::spawn(analyze);
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    let window = video.window("UnThinkingChess | Linux overlay", W, H).position_centered().borderless().always_on_top().build().map_err(|e| e.to_string())?;
+    let window = video.window("UnThinkingChess", 460, 170).position_centered()
+        .borderless().always_on_top().build().map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().present_vsync().build().map_err(|e| e.to_string())?;
     let mut events = sdl.event_pump()?;
-    let mut last = Instant::now();
-    let mut status = None;
-    'running: loop {
-        for event in events.poll_iter() { if matches!(event, Event::Quit { .. } | Event::KeyDown { keycode: Some(Keycode::Escape), .. }) { break 'running; } }
-        if last.elapsed() >= Duration::from_millis(750) { status = get("/unchess-local/status"); last = Instant::now(); }
-        let (state, best, engine, eval) = match &status { Some(body) => (field(body,"status"), field(body,"best_move"), field(body,"engine"), field(body,"eval")), None => ("OFFLINE".into(), "-".into(), "-".into(), "-".into()) };
-        canvas.set_draw_color(Color::RGB(36,35,31)); canvas.clear();
-        canvas.set_draw_color(Color::RGB(129,182,76)); canvas.fill_rect(Rect::new(18,18,W-36,3))?;
-        text(&mut canvas, "UNTHINKINGCHESS LINUX", 18, 35, 2, Color::RGB(230,230,230))?;
-        text(&mut canvas, &format!("STATUS: {state}"), 18, 68, 2, Color::RGB(220,220,220))?;
-        text(&mut canvas, &format!("BEST: {best}  EVAL: {eval}"), 18, 91, 2, Color::RGB(129,182,76))?;
-        text(&mut canvas, &format!("ENGINE: {engine}"), 18, 114, 2, Color::RGB(180,180,180))?;
-        text(&mut canvas, "ESC CLOSE", 18, 145, 1, Color::RGB(140,140,140))?;
-        canvas.present(); std::thread::sleep(Duration::from_millis(16));
+    let mut note = String::new();
+    let engine_button = Rect::new(18, 89, 204, 34);
+    let display_button = Rect::new(234, 89, 208, 34);
+    loop {
+        for event in events.poll_iter() {
+            match event {
+                Event::Quit { .. } | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => return Ok(()),
+                Event::MouseButtonDown { x, y, .. } if engine_button.contains_point((x,y)) => {
+                    LEVEL.store(engine::next_level(LEVEL.load(Ordering::Relaxed)), Ordering::Relaxed);
+                }
+                Event::MouseButtonDown { x, y, .. } if display_button.contains_point((x,y)) => {
+                    note.clear();
+                    match display::cycle(state) {
+                        Ok(Some(url)) => {
+                            if let Err(e) = video.clipboard().set_clipboard_text(&url) { eprintln!("{e}"); }
+                            else { note = "Link copied".into(); }
+                            println!("{url}");
+                            if std::process::Command::new("xdg-open").arg(url).spawn().is_err() {
+                                note = "Open link from terminal".into();
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => { display::reset(); note = e; }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let data = snapshot();
+        let field = |key: &str| data[key].as_str().unwrap_or("-");
+        let white = Color::RGB(230,230,230);
+        let green = Color::RGB(149,202,96);
+        canvas.set_draw_color(Color::RGB(36,35,31));
+        canvas.clear();
+        text(&mut canvas, "UNTHINKINGCHESS", 18, 14, 2, green)?;
+        text(&mut canvas, field("status"), 18, 39, 2, white)?;
+        if display::mode() == 0 {
+            text(&mut canvas, &format!("BEST: {}  EVAL: {}",field("best_move"),field("eval")),18,62,2,green)?;
+        } else {
+            text(&mut canvas, "BOARD IN BROWSER", 18,62,2,green)?;
+        }
+        canvas.set_draw_color(Color::RGB(67,70,58));
+        canvas.fill_rect(engine_button)?;
+        canvas.fill_rect(display_button)?;
+        text(&mut canvas, field("engine"), 30,99,2,white)?;
+        text(&mut canvas, display::LABELS[display::mode()], 246,99,2,white)?;
+        text(&mut canvas, &format!("ESC CLOSE    {note}"),18,142,1,white)?;
+        canvas.present();
+        std::thread::sleep(Duration::from_millis(16));
     }
-    Ok(())
 }

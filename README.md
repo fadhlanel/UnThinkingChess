@@ -11,14 +11,14 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Fork Adjustments
 
-- **Stockfish**: Select Stockfish or the built-in engine. Configure its executable path in the app, or set `STOCKFISH` to a system-installed binary.
+- **Engine** — Click the Human button to cycle from Human 200 through Human 2000 in steps of 200, then Stockfish, then Human 200 again. Human levels are approximate search presets. Install Stockfish separately and select its executable in Windows Settings, set the STOCKFISH environment variable, or put stockfish on PATH.
 - **Configurable hotkeys**: Rebind the toggle, pause, and panic-hide actions from the settings UI instead of relying only on the upstream defaults.
-- **Linux SDL overlay**: Linux builds provide a borderless, always-on-top SDL2 status window connected to the local API. This is a status overlay, not the full Windows feature set.
-- **LAN tunnel**: The built-in tunnel can expose live game state to another device. Set `UNCHESS_TUNNEL_LAN=1`, then read the generated token from `%LOCALAPPDATA%\UnChess\tunnel.token` and open `/tunnel?token=...`. Keep this on a trusted network.
+- **Linux SDL overlay** — Click the left button for engine selection and the right button for display mode. Escape closes the app.
+- **Display** — On Windows, open Settings → Display. Cycle Overlay → Web Local → Web LAN → Overlay. Web Local listens on loopback. Web LAN uses the private IPv4 address of the default route and a temporary port. The app opens the board and copies its URL. Share the full LAN link only on a trusted network. The link grants read-only access over plain HTTP until the mode changes or the app exits. Keep the game visible in a separate browser window. If LAN setup fails, the app returns to Overlay.
 
-![Version](https://img.shields.io/badge/version-v2.3.5-81b64c?style=flat-square&labelColor=262421)
+![Version](https://img.shields.io/badge/version-v2.4.0-81b64c?style=flat-square&labelColor=262421)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-769656?style=flat-square&labelColor=262421)
-![Linux](https://img.shields.io/badge/Linux-x86__64%20SDL2-456b2e?style=flat-square&labelColor=262421)
+![Linux](https://img.shields.io/badge/Linux-x86%20%7C%20x64%20SDL2-456b2e?style=flat-square&labelColor=262421)
 ![Sites](https://img.shields.io/badge/sites-Chess.com%20%7C%20Lichess%20%7C%20Duolingo-456b2e?style=flat-square&labelColor=262421)
 ![RPC](https://img.shields.io/badge/Discord-RPC-5865F2?style=flat-square&labelColor=262421)
 
@@ -69,7 +69,7 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Quick Start
 
-1. Download `UnThinkingChess-windows-x86_64.exe` (or `.zip`) or `UnThinkingChess-linux-x86_64` (or `.tar.gz`) from [Releases](https://github.com/fadhlanel/UnThinkingChess/releases) and launch it.
+1. Choose x86 (32-bit) or x86_64 (64-bit) from [Releases](https://github.com/fadhlanel/UnThinkingChess/releases). Windows provides .exe and .zip. Linux provides a binary, .tar.gz, .deb and .rpm. Archives include both browser extensions. Installed Linux packages place them under /usr/share/unthinkingchess/.
 2. Load the extension:
    - **Helium / Chrome / Edge / Brave**: `chrome://extensions` → **Developer mode** → **Load unpacked** → select `ext\`.
    - **Zen / Firefox**: `about:debugging` → **This Firefox** → **Load Temporary Add-on** → select `ext-ff\manifest.json`.
@@ -77,9 +77,9 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Build from Source
 
-Build limitations are target-specific. Windows retains the full Win32 overlay, native messaging host, browser integration, and updater. Linux builds only the SDL2 status overlay and local API support; browser tab detection, engine arrows, stealth capture exclusion, native messaging, and the Windows updater remain Windows-only. Other targets build a diagnostic stub and exit.
+Windows provides the Win32 overlay, native messaging and updater. Linux uses SDL2 and receives browser positions at 127.0.0.1:47821. Both platforms support the built-in engine, Stockfish and browser board.
 
-Linux builds a minimal SDL2 borderless, always-on-top status window. It polls `http://127.0.0.1:47821/unchess-local/status` and displays connection status, best move, evaluation, and engine mode. It uses a built-in bitmap font, so SDL2_ttf is not required. Press `Escape` or close the window to exit.
+For Linux builds install SDL2 development files and xdg-utils. The GitHub release workflow builds and tests both architectures before publishing.
 
 ```powershell
 cargo test --manifest-path app\Cargo.toml

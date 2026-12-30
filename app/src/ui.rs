@@ -271,7 +271,7 @@ pub enum Hit {
     SetHotkeyUi,
     SetHotkeyPause,
     SetHotkeyHide,
-    SetEngineMode,
+    SetDisplay,
     SetStockfishPath,
     SetReset,
 }
@@ -324,7 +324,7 @@ pub struct HitBoxes {
     pub set_hotkey_ui: RectF,
     pub set_hotkey_pause: RectF,
     pub set_hotkey_hide: RectF,
-    pub set_engine_mode: RectF,
+    pub set_display: RectF,
     pub set_sf_path: RectF,
     pub set_reset: RectF,
 }
@@ -482,7 +482,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let set_hotkey_ui = RectF { x: fw - pad - 80.0 * sc, y: body_top + 204.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
     let set_hotkey_pause = RectF { x: fw - pad - 80.0 * sc, y: body_top + 240.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
     let set_hotkey_hide = RectF { x: fw - pad - 80.0 * sc, y: body_top + 276.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
-    let set_engine_mode = RectF { x: fw - pad - 42.0 * sc, y: body_top + 313.0 * sc, width: 34.0 * sc, height: 18.0 * sc };
+    let set_display = RectF { x: fw - pad - 102.0 * sc, y: body_top + 311.0 * sc, width: 94.0 * sc, height: 22.0 * sc };
     let set_sf_path = RectF { x: fw - pad - 72.0 * sc, y: body_top + 348.0 * sc, width: 64.0 * sc, height: 20.0 * sc };
     let set_reset = RectF { x: pad, y: fh - 34.0 * sc, width: fw - pad * 2.0, height: 24.0 * sc };
 
@@ -502,7 +502,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
         mod_filters, mod_add, mod_rows,
         cfg_back, cfg_primary, cfg_minus, cfg_plus, cfg_b1, cfg_b2, cfg_reset, cfg_done,
-        set_themes, set_custom, set_text_m, set_text_p, set_ui_m, set_ui_p, set_tabs_only, set_hotkey_ui, set_hotkey_pause, set_hotkey_hide, set_engine_mode, set_sf_path, set_reset,
+        set_themes, set_custom, set_text_m, set_text_p, set_ui_m, set_ui_p, set_tabs_only, set_hotkey_ui, set_hotkey_pause, set_hotkey_hide, set_display, set_sf_path, set_reset,
     }
 }
 
@@ -1377,16 +1377,14 @@ pub unsafe fn render_panel(
                     }
                 }
 
-                // Engine selector
+                // Display selector
                 let y0 = body_top + 306.0 * sc;
-                let on = s.engine_mode == "stockfish";
+                let mode = crate::display::mode();
+                let button = b.set_display;
                 fill_rr(g, th.card, pad, y0, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
-                stroke_rr(g, th.border, 1.0, pad, y0, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
-                text(g, "Engine", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, y0, 120.0 * sc, 32.0 * sc, 0);
-                text(g, if on { "Stockfish" } else { "Built-in" }, 9.0 * sc * tx_scale, true, if on { th.accent_hi } else { th.text_m }, b.set_engine_mode.x - 74.0 * sc, y0, 68.0 * sc, 32.0 * sc, 2);
-                fill_rr(g, if on { th.accent } else { th.track }, b.set_engine_mode.x, b.set_engine_mode.y, b.set_engine_mode.width, b.set_engine_mode.height, 9.0 * sc);
-                let eng_kx = if on { b.set_engine_mode.x + b.set_engine_mode.width - 15.0 * sc } else { b.set_engine_mode.x + 3.0 * sc };
-                fill_circle(g, C_TEXT_W, eng_kx, b.set_engine_mode.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
+                text(g, "Display", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, y0, 100.0 * sc, 32.0 * sc, 0);
+                fill_rr(g, if hover == Hit::SetDisplay { th.btn_hov } else { th.btn }, button.x, button.y, button.width, button.height, 4.0 * sc);
+                text(g, crate::display::LABELS[mode], 9.0 * sc * tx_scale, true, th.accent_hi, button.x, button.y, button.width, button.height, 1);
 
                 // Stockfish path (only relevant in stockfish mode)
                 let path_y = body_top + 342.0 * sc;
@@ -1501,7 +1499,7 @@ pub unsafe fn render_panel(
 
                 let fy = b.best.y - 7.0 * sc;
                 line(g, th.div, 1.0, 0.0, fy, fw, fy);
-                let h_lbl = if s.human_elo == 0 { "Engine".into() } else { format!("Human {}", s.human_elo) };
+                let h_lbl = crate::engine::label(s.human_elo);
                 let d_lbl = format!("D:{}", s.depth);
                 let p_lbl = format!("{} \u{25BE}", openings::label(s.book_cat, s.book_idx));
                 for (on, lbl, rc, h) in [

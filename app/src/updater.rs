@@ -30,7 +30,7 @@ impl UpdateChannel {
     }
 }
 
-pub const CURRENT_VERSION: &str = "2.3.5";
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BLOCK_SIZE: usize = 4096;
 const REPO_HOST: &str = "api.github.com";
 
@@ -366,15 +366,18 @@ pub fn check_and_apply_delta(channel: UpdateChannel) -> UpdateResult {
     let remote_tag = find_tag(&json).unwrap_or_default();
     let remote_ver = remote_tag.trim_start_matches('v').to_string();
 
-    let Some(blocks_url) = find_asset_url(&json, "UnThinkingChess.blocks") else {
+    let arch = if cfg!(target_arch = "x86") { "x86" } else { "x86_64" };
+    let base = format!("UnThinkingChess-windows-{arch}");
+    let Some(blocks_url) = find_asset_url(&json, &format!("{base}.blocks")) else {
         let cur_ver = CURRENT_VERSION;
         if remote_ver.is_empty() || !is_newer(&remote_ver, cur_ver) {
             return UpdateResult::UpToDate(cur_ver.to_string());
         }
         return UpdateResult::Failed(format!("v{remote_ver} found (no delta manifest)"));
     };
-    let Some(exe_url) = find_asset_url(&json, "UnThinkingChess-windows-x86_64.exe") else {
-        return UpdateResult::Failed("release missing UnThinkingChess-windows-x86_64.exe".into());
+    let asset = format!("{base}.exe");
+    let Some(exe_url) = find_asset_url(&json, &asset) else {
+        return UpdateResult::Failed(format!("release missing {asset}"));
     };
 
     let (bst, bbody) = match http_get(&blocks_url, None) {

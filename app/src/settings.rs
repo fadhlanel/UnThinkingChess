@@ -31,7 +31,7 @@ pub fn load(s: &mut UiState) {
             "best_only" => s.best_only = v == "1",
             "move_class" => s.move_class = v == "1",
             "depth" => if let Ok(n) = v.parse::<i32>() { s.depth = n.clamp(5, 10); },
-            "human_elo" => if let Ok(n) = v.parse::<i32>() { s.human_elo = n; },
+            "human_elo" => if let Ok(n) = v.parse::<i32>() { s.human_elo = ((n.clamp(200, 2000) + 100) / 200) * 200; },
             "engine" => s.engine_mode = if v == "stockfish" { "stockfish".into() } else { "builtin".into() },
             "stockfish_path" => s.stockfish_path = v.to_string(),
             "hotkey_ui" => if let Ok(n) = v.parse::<u8>() { s.hotkey_ui = n; },
@@ -40,6 +40,7 @@ pub fn load(s: &mut UiState) {
             _ => {}
         }
     }
+    if s.engine_mode == "stockfish" { s.human_elo = 0; }
 }
 
 pub fn save(s: &UiState) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UnChess Tunnel</title>
+<title>UnThinkingChess</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -38,10 +38,11 @@
 <body>
 <main>
   <header>
-    <h1>UnChess Tunnel</h1>
+    <h1>UnThinkingChess</h1>
     <span id="conn">Connecting…</span>
   </header>
 
+  <p id="scope" style="margin:0;color:#c6c2b8;font-size:13px"></p>
   <div id="board" role="img" aria-label="Chess board"></div>
 
   <section class="panel" aria-live="polite">
@@ -60,7 +61,7 @@
 <script>
 (function () {
   'use strict';
-  var token = new URLSearchParams(location.search).get('token') || '__TOKEN__';
+  var token = new URLSearchParams(location.search).get('token') || '';
   var boardEl = document.getElementById('board');
   var connEl = document.getElementById('conn');
   var bestEl = document.getElementById('best');
@@ -70,7 +71,9 @@
   var statusEl = document.getElementById('status');
   var linesEl = document.getElementById('lines');
   var pieces = { p: '\u265F', n: '\u265E', b: '\u265D', r: '\u265C', q: '\u265B', k: '\u265A' };
-  var ws = null;
+  document.getElementById('scope').textContent = location.hostname === '127.0.0.1'
+    ? 'This device only. Keep your game visible in a separate window.'
+    : 'LAN · Share this page URL only with trusted devices. Keep the game window visible.';
   var retry = 0;
 
   function setConn(text, cls) { connEl.textContent = text; connEl.className = cls || ''; }
@@ -148,13 +151,6 @@
     }
   }
 
-  function connect() {
-    var wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // Probe HTTP JSON endpoint; if server supports SSE, fall back to polling.
-    ws = null;
-    poll();
-  }
-
   function poll() {
     var url = '/tunnel/state?token=' + encodeURIComponent(token);
     fetch(url, { cache: 'no-store' })
@@ -172,7 +168,7 @@
       });
   }
 
-  connect();
+  poll();
 })();
 </script>
 </body>

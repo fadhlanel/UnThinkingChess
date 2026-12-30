@@ -1,8 +1,10 @@
 use std::io::{BufRead, BufReader, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use crate::chess::{win_from_cp, Line, Move, Position};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,7 +18,10 @@ impl Engine {
     pub fn new(config: EngineConfig) -> Self { Self { config } }
     pub fn search(&self, pos: &Position, depth: i32, ms: u64) -> Vec<Line> {
         let result = search_with_path(self.config.kind, self.config.stockfish_path.as_deref(), pos, depth, ms, 3);
-        result.unwrap_or_else(|| crate::chess::search_multipv(pos, depth, ms, 3))
+        match self.config.kind {
+            EngineKind::Builtin => crate::chess::search_multipv(pos, depth, ms, 3),
+            EngineKind::Stockfish => result.unwrap_or_default(),
+        }
     }
 }
 
@@ -93,8 +98,10 @@ fn read_stockfish_lines(input: &mut ChildStdin, out: &mut BufReader<ChildStdout>
 fn search_with_path(kind: EngineKind, path: Option<&str>, pos: &Position, depth: i32, ms: u64, multipv: usize) -> Option<Vec<Line>> {
     if kind != EngineKind::Stockfish { return None; }
     let exe = path.map(std::ffi::OsString::from).or_else(|| std::env::var_os("STOCKFISH")).unwrap_or_else(|| "stockfish".into());
-    let mut child = Command::new(exe)
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(exe);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -115,4 +122,30 @@ fn search_with_path(kind: EngineKind, path: Option<&str>, pos: &Position, depth:
     }
     let _ = child.wait();
     result
+}
+
+// Zero selects the external UCI engine.
+pub fn next_level(level: i32) -> i32 {
+    if level >= 2000 { 0 } else { (level / 200 + 1) * 200 }
+}
+
+pub fn limits(level: i32, depth: i32) -> (i32, u64) {
+    match level {
+        0 => (depth, 450),
+        _ => ((level / 200 + 1).min(depth), 60 + level as u64 / 5),
+    }
+}
+
+#[test]
+fn level_cycle() {
+    let mut level = 0;
+    for expected in (200..=2000).step_by(200) {
+        level = next_level(level);
+        assert_eq!(level, expected);
+    }
+    assert_eq!(next_level(level), 0);
+}
+
+pub fn label(level: i32) -> String {
+    if level == 0 { "Stockfish".into() } else { format!("Human {level}") }
 }

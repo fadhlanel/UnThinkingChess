@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -11,68 +12,94 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            target: i686-unknown-linux-gnu
+            deb: i386
+            rpm: i686
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            deb: amd64
+            rpm: x86_64
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      DEB_ARCH: ${{ matrix.deb }}
+      RPM_ARCH: ${{ matrix.rpm }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install SDL2
-        run: sudo apt-get update && sudo apt-get install --yes libsdl2-dev
+      - name: Install build dependencies
+        run: |
+          if [[ "$ARCH" == x86 ]]; then sudo dpkg --add-architecture i386; fi
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib "libsdl2-dev:$DEB_ARCH" rpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          target: x86_64-unknown-linux-gnu
-      - name: Build
-        run: cargo build --manifest-path app/Cargo.toml --release --target x86_64-unknown-linux-gnu
-      - name: Package
+          targets: ${{ matrix.target }}
+      - name: Test and build
         run: |
-          set -eu
-          dir="UnThinkingChess-linux-x86_64"
-          mkdir -p "$dir"
-          cp app/target/x86_64-unknown-linux-gnu/release/UnThinkingChess "$dir/UnThinkingChess"
-          cp -r assets ext tunnel "$dir/"
-          tar -czf "$dir.tar.gz" "$dir"
-          mkdir -p release-assets
-          cp "$dir/UnThinkingChess" "release-assets/UnThinkingChess-linux-x86_64"
-          cp "$dir.tar.gz" release-assets/
+          cargo test --release --manifest-path app/Cargo.toml --target "$TARGET"
+          cargo build --manifest-path app/Cargo.toml --release --target "$TARGET"
+      - name: Package
+        run: bash .github/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: UnThinkingChess-linux-x86_64
-          path: |
-            release-assets/UnThinkingChess-linux-x86_64.tar.gz
-            release-assets/UnThinkingChess-linux-x86_64
+          name: UnThinkingChess-linux-${{ matrix.arch }}
+          path: release-assets/*
           if-no-files-found: error
 
   build-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            target: i686-pc-windows-msvc
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          target: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
+      - name: Test
+        run: cargo test --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
       - name: Build
-        run: cargo build --manifest-path app/Cargo.toml --release --target x86_64-pc-windows-msvc
+        run: cargo build --manifest-path app/Cargo.toml --release --target ${{ matrix.target }}
       - name: Package
         shell: pwsh
         run: |
-          $dir = 'UnThinkingChess-windows-x86_64'
+          $dir = 'UnThinkingChess-windows-${{ matrix.arch }}'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          Copy-Item 'app/target/x86_64-pc-windows-msvc/release/UnThinkingChess.exe' "$dir/UnThinkingChess.exe"
-          Copy-Item assets, ext, tunnel -Destination $dir -Recurse
+          Copy-Item 'app/target/${{ matrix.target }}/release/UnThinkingChess.exe' "$dir/UnThinkingChess.exe"
+          Copy-Item assets, ext, ext-ff, tunnel, LICENSE -Destination $dir -Recurse
           New-Item -ItemType Directory -Path 'release-assets' -Force | Out-Null
+          $exe = (Resolve-Path "$dir/UnThinkingChess.exe").Path
+          $blocks = "$PWD/release-assets/$dir.blocks"
+          Start-Process -FilePath $exe -ArgumentList @('--gen-blocks', $exe, $blocks) -Wait
+          if (!(Test-Path $blocks)) { throw "Missing delta manifest" }
           Compress-Archive -Path "$dir" -DestinationPath "release-assets/$dir.zip"
-          Copy-Item "$dir/UnThinkingChess.exe" 'release-assets/UnThinkingChess-windows-x86_64.exe'
+          Copy-Item "$dir/UnThinkingChess.exe" 'release-assets/UnThinkingChess-windows-${{ matrix.arch }}.exe'
       - uses: actions/upload-artifact@v4
         with:
-          name: UnThinkingChess-windows-x86_64
+          name: UnThinkingChess-windows-${{ matrix.arch }}
           path: |
-            release-assets/UnThinkingChess-windows-x86_64.zip
-            release-assets/UnThinkingChess-windows-x86_64.exe
+            release-assets/UnThinkingChess-windows-${{ matrix.arch }}.blocks
+            release-assets/UnThinkingChess-windows-${{ matrix.arch }}.zip
+            release-assets/UnThinkingChess-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   release:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || startsWith(github.event.head_commit.message, 'Release v')
     needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -81,11 +108,12 @@ jobs:
         run: |
           set -eu
           mkdir -p release-assets
-          cp artifacts/UnThinkingChess-linux-x86_64 release-assets/
-          cp artifacts/UnThinkingChess-linux-x86_64.tar.gz release-assets/
-          cp artifacts/UnThinkingChess-windows-x86_64.exe release-assets/
-          cp artifacts/UnThinkingChess-windows-x86_64.zip release-assets/
-          ls -l release-assets
+          cp artifacts/UnThinkingChess-* release-assets/
+          for arch in x86 x86_64; do
+            for f in release-assets/UnThinkingChess-linux-$arch{,.tar.gz,.deb,.rpm} release-assets/UnThinkingChess-windows-$arch{.exe,.zip,.blocks}; do
+              test -s "$f"
+            done
+          done
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -95,6 +123,15 @@ jobs:
             tag="${GITHUB_REF_NAME}"
             title="$tag"
             notes="Release $tag."
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="v$(awk -F'"' '/^version =/ {print $2;exit}' app/Cargo.toml)"
+            [[ "$(git log -1 --format=%s)" == "Release $tag" ]]
+            title="UnThinkingChess $tag"
+            notes="Windows and Linux builds for x86 (32-bit) and x86_64 (64-bit), including DEB and RPM packages. Cycle Human 200–2000 and Stockfish from one button. Choose Overlay, Web Local or Web LAN in Display. Stockfish is installed separately. Use LAN links only on trusted networks."
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "Tag $tag already exists. Use the tag workflow for an existing release."
+              exit 1
+            fi
           else
             tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
             title="Automatic build $tag"
