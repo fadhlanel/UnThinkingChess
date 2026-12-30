@@ -377,7 +377,34 @@ pub fn copy_clipboard(text: &str) {
 
 #[link(name = "comdlg32")]
 extern "system" {
+    fn ChooseColorW(dialog: *mut CHOOSECOLORW) -> BOOL;
     fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> BOOL;
+}
+
+#[repr(C)]
+struct CHOOSECOLORW {
+    size: DWORD,
+    owner: HWND,
+    instance: HINSTANCE,
+    result: DWORD,
+    custom: *mut DWORD,
+    flags: DWORD,
+    data: LPARAM,
+    hook: *mut c_void,
+    template: *const u16,
+}
+
+pub fn pick_color(owner: HWND, rgb: u32) -> Option<u32> {
+    // COLORREF stores red in the least significant byte.
+    let swap = |c: u32| (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+    let mut custom = [0xFFFFFFu32; 16];
+    let mut dialog = CHOOSECOLORW {
+        size: std::mem::size_of::<CHOOSECOLORW>() as DWORD,
+        owner, instance: null_mut(), result: swap(rgb), custom: custom.as_mut_ptr(),
+        flags: 1 | 2, // CC_RGBINIT | CC_FULLOPEN
+        data: 0, hook: null_mut(), template: null_mut(),
+    };
+    (unsafe { ChooseColorW(&mut dialog) } != 0).then(|| swap(dialog.result))
 }
 
 #[repr(C)]

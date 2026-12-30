@@ -77,16 +77,51 @@ dialog p,#pair p{color:#bbb;margin:10px 0;font-size:14px}
 .primary{width:100%;justify-content:center;margin-top:16px;padding:12px}
 #pair{margin:12vh auto}
 input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-radius:8px;letter-spacing:6px;font-size:24px;text-align:center}
+#review{margin-top:22px;border-top:1px solid var(--edge);padding-top:18px}
+#review h2{font-size:17px;letter-spacing:-.45px}
+#reviewToggle{width:38px;height:22px;padding:3px;background:#444;border-radius:20px}
+#reviewToggle:before{content:"";display:block;width:16px;height:16px;background:white;border-radius:50%;transition:transform .16s}
+#reviewToggle[aria-checked=true]{background:white}
+#reviewToggle[aria-checked=true]:before{background:#111;transform:translateX(16px)}
+#reviewBody{font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:15px 0}
+.metrics b{display:block;font-size:27px;letter-spacing:-1px;line-height:1.2}
+.metrics span,#recent{font-size:13px;color:#aaa}
+#grades{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+.grade{display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:7px;font-size:13px;padding:3px 0;color:#ddd}
+.grade b{font-size:15px;color:white}
+.mark{display:grid;place-items:center;border-radius:50%;height:24px;background:#ececec;color:#141414;font-size:12px;font-weight:bold}
+.grade:nth-child(n+6) .mark{background:#363636;color:white}
+.grade.zero{color:#999}
+.grade.zero b{color:#999;font-weight:400}
+#recent{margin-top:13px;overflow-wrap:anywhere}
+#recent:empty{display:none}
+main.finished #review{border:0;padding:0}
+main.finished #move{font-size:clamp(34px,4vw,48px)}
+main.finished .metrics{margin:22px 0;padding:18px 0;border-block:1px solid var(--edge)}
+main.finished .metrics b{font-size:34px}
+main.finished .grade{padding:6px 0}
+main:not(.finished) .summary{margin:16px 0;padding:16px 0}
+main:not(.finished) .eval{margin-top:12px}
+main:not(.finished) .line{padding:10px 12px}
 @media(max-width:800px){
  header,main{width:min(94vw,610px)}
  header{height:64px}.brand{font-size:17px;gap:7px}.logo{width:30px;height:30px}
  main{display:flex;flex-direction:column;padding:18px 0;gap:22px}.play,aside{width:100%}
+ main.finished aside{order:-1}
+ main.finished .metrics{margin:12px 0;padding:12px 0}
+ main.finished .grade{padding:3px 0}
  .tools{margin-top:12px;font-size:13px}.tools button{padding:6px 8px}
  .summary{margin:14px 0;padding:16px 0}.eval{margin-top:10px}
  .line{padding:12px}#scope{margin:18px 0}
  #share{padding:8px;font-size:13px}#conn{font-size:12px}
 }
 @media(max-width:435px){#share span{display:none}.tools .group>span{display:none}.brand{letter-spacing:-.7px}}
+@media(max-width:365px){
+ .brand{font-size:15px;gap:4px}.logo{width:26px;height:26px}
+ #conn{gap:5px;font-size:11px}header .row{gap:6px}
+ .grade{font-size:12px;gap:4px}#grades{column-gap:9px}
+}
 </style>
 </head>
 <body data-key="__KEY__" data-pin="__PIN__">
@@ -159,8 +194,23 @@ input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-ra
       <div class="row eval"><span>Evaluation</span><b id="score">—</b></div>
       <div class="bar"><div id="meter"></div></div>
     </div>
-    <h2 class="kicker">Candidate moves</h2>
+    <section id="candidates"><h2 class="kicker">Candidate moves</h2>
     <ol id="lines"></ol><p id="empty">Waiting for a position</p>
+    </section>
+    <section id="review" aria-labelledby="reviewTitle" hidden>
+      <div class="row">
+        <h2 id="reviewTitle">Move classification</h2>
+        <button id="reviewToggle" role="switch" aria-checked="true" aria-label="Show move classification" aria-controls="reviewBody"></button>
+      </div>
+      <div id="reviewBody">
+        <div class="metrics">
+          <div><b id="total">0</b><span>Your rated moves</span></div>
+          <div><b id="accuracy">–</b><span>Accuracy</span></div>
+        </div>
+        <div id="grades"></div>
+        <p id="recent"></p>
+      </div>
+    </section>
     <p id="scope"></p>
   </aside>
 </main>
@@ -227,14 +277,17 @@ function drawBoard() {
     const [x,y]=pos[m[0]], [tx,ty]=pos[m[1]];
     const d=Math.hypot(tx-x,ty-y), angle=Math.atan2(ty-y,tx-x)*180/Math.PI;
     const w=active?8:5, head=active?22:15;
+    const custom = current.arrow_colors?.[i];
+    const color = Number.isInteger(custom) && custom>=0 && custom<=0xffffff ?
+      '#'+custom.toString(16).padStart(6,'0') : active?'#fff':'#111';
     arrows+=`<g transform="translate(${x} ${y}) rotate(${angle})" opacity="${active?1:.76}" data-move="${m[0]+m[1]}">
-      <path fill="${active?'#fff':'#111'}" stroke="${active?'#111':'#fff'}" stroke-width="${active?4:3}"
+      <path fill="${color}" stroke="${active?'#111':'#fff'}" stroke-width="${active?4:3}"
        d="M22 ${-w} H${d-39} V${-head} L${d-5} 0 L${d-39} ${head} V${w} H22 A${w} ${w} 0 0 1 22 ${-w}Z"/></g>`;
   }
   $('#squares').innerHTML=squares;
   $('#pieces').innerHTML=pieces;
   $('#arrows').innerHTML=arrows;
-  $('#board').setAttribute('aria-label', 'Chessboard, '+(reverse?'black':'white')+' at bottom. '+$('#move').textContent);
+  $('#board').setAttribute('aria-label', 'Chessboard, '+(reverse?'black':'white')+' at bottom. '+(results[current.review?.outcome] || $('#move').textContent));
 }
 function selectLine(i) {
   selected=i;
@@ -251,9 +304,58 @@ function selectLine(i) {
   document.querySelectorAll('.line').forEach((b,n)=>b.setAttribute('aria-pressed',n===i));
   drawBoard();
 }
+const categories = [
+  ['brilliant','!!','Brilliant'], ['great','!','Great'],
+  ['best','★','Best'], ['book','B','Book'],
+  ['good','✓','Good'], ['inaccuracy','?!','Inaccuracy'],
+  ['mistake','?','Mistake'], ['blunder','??','Blunder']
+];
+const results = {win:'You won', loss:'You lost', draw:'Draw', aborted:'Aborted', finished:'Game over'};
+let showReview = true;
+try {showReview = localStorage.getItem('showMoveReview') !== 'off'} catch {}
+function renderReview(data) {
+  const review = data.review;
+  const finished = !!review?.outcome;
+  $('main').classList.toggle('finished',finished);
+  $('#candidates').hidden = finished;
+  $('.eval').hidden = finished;
+  $('.tools .group').hidden = finished;
+  $('#review').hidden = !review || !data.fen;
+  $('#reviewToggle').hidden = finished;
+  $('#reviewToggle').setAttribute('aria-checked',String(showReview));
+  $('#reviewBody').hidden = !showReview && !finished;
+  if (!review) return;
+  if (finished) {
+    $('#heading').textContent = 'Final result';
+    $('#move').textContent = results[review.outcome] || 'Game over';
+    $('#player').textContent = 'You played ' + data.my_color;
+    $('.side').classList.toggle('dark',data.my_color==='Black');
+    $('#status').textContent = review.reason;
+    $('.bar').hidden = true;
+  }
+  $('#total').textContent = review.total;
+  $('#accuracy').textContent = review.accuracy == null ? '–' : review.accuracy + '%';
+  $('#recent').textContent = review.last ? 'Your last rated move · ' + review.last :
+    (finished ? 'No moves were rated in this session.' : 'Waiting for your first rated move.');
+  const grades = $('#grades');
+  grades.replaceChildren();
+  for (const [key,mark,label] of categories) {
+    const count = review.counts[key] || 0;
+    const row = make('div','',count?'grade':'grade zero');
+    const symbol = make('span',mark,'mark');
+    symbol.setAttribute('aria-hidden','true');
+    row.append(symbol,make('span',label),make('b',count));
+    grades.append(row);
+  }
+}
+$('#reviewToggle').onclick=()=>{
+  showReview = !showReview;
+  try {localStorage.setItem('showMoveReview',showReview?'on':'off')} catch {}
+  renderReview(current);
+};
 function render(data) {
-  const lines=data.lines||[];
-  if (!lines.length && data.best_move) lines.push({mv:data.best_move,eval:data.eval});
+  const lines=data.review?.outcome ? [] : data.lines||[];
+  if (!data.review?.outcome && !lines.length && data.best_move) lines.push({mv:data.best_move,eval:data.eval});
   if(current.fen!==data.fen || current.engine!==data.engine) selected=0;
   const prev=moveCode(current.lines?.[selected])?.join('');
   const match=selected && prev ? lines.findIndex(l=>moveCode(l)?.join('')===prev) : 0;
@@ -277,6 +379,7 @@ function render(data) {
     item.append(b); list.append(item);
   });
   selectLine(Math.max(0,match));
+  renderReview(data);
 }
 $('#flip').onclick=()=>{flip=!flip;$('#flip').setAttribute('aria-pressed',flip); drawBoard()};
 document.querySelectorAll('[data-arrows]').forEach(btn=>btn.onclick=()=>{
@@ -335,7 +438,7 @@ async function poll() {
     }
     if(!r.ok) throw Error();
     const data=await r.json(), signature=JSON.stringify(data);
-    connection(data.fen?'Live':'Connected',!!data.fen);
+    connection(data.review?.outcome?'Finished':data.fen?'In progress':'Connected',!!data.fen);
     if(last!==signature) {render(data);last=signature}
     setTimeout(poll,400);
   } catch {

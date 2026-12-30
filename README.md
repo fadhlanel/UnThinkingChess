@@ -16,6 +16,10 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 - **Linux panel** — Drag the title to move the panel. Select an engine and one of the three display modes directly. Escape closes the app.
 - **Display** — Choose Overlay, Web Local or Web LAN in Windows Settings or on the Linux panel. Select an active web mode again to reopen it. Leave the game visible in a separate window. The board uses the bundled Space Grotesk font and vector chess pieces. Select a candidate move to follow its arrow, choose All to compare alternatives, or flip the board.
 
+- **Game review** — Web Local and Web LAN show the game status, your accuracy and the number of your rated moves in each category. Hide the live breakdown with the Move classification switch on each device. The final breakdown opens automatically. Totals include only moves observed and rated during this session.
+- **Results** — The app detects checkmate, stalemate and basic insufficient material from the board. Reload the updated browser extension and refresh your game tab to receive site results such as resignations and timeouts. The app never treats a negative evaluation as a loss.
+- **Arrow colors on Windows** — Open Settings and choose swatch 1, 2 or 3 to change that move’s arrow. The choices are saved and also appear on the web board. Reset next to the swatches clears just these colors and restores the active overlay theme.
+
 **Connect a phone** — Choose Web LAN and open Share on the host board. Scan the QR code or type the displayed address and enter the six-digit PIN. The server tries port 8787 first and picks a free port if needed. The copied link includes the PIN. Use only a trusted network because LAN traffic uses plain HTTP. Switching to Overlay or closing the app ends sharing. Web Local is loopback only.
 
 ![Version](https://img.shields.io/github/v/release/fadhlanel/UnThinkingChess?style=flat-square&color=eeeeee&labelColor=171717)

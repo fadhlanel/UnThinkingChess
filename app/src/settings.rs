@@ -16,6 +16,11 @@ pub fn load(s: &mut UiState) {
     for line in txt.lines() {
         let Some((k, v)) = line.split_once('\t') else { continue; };
         match k {
+            "arrow_colors" => {
+                for (slot, hex) in s.arrow_colors.iter_mut().zip(v.split(',')) {
+                    *slot = if hex.len() == 6 { u32::from_str_radix(hex, 16).ok() } else { None };
+                }
+            }
             "theme_idx" => if let Ok(n) = v.parse() { s.theme_idx = n; },
             "custom_theme" => s.custom_theme_path = v.to_string(),
             "text_pct" => if let Ok(n) = v.parse::<i32>() { s.text_pct = n.clamp(85, 125); },
@@ -46,8 +51,9 @@ pub fn load(s: &mut UiState) {
 pub fn save(s: &UiState) {
     let Some(p) = settings_path() else { return; };
     let b = |x: bool| if x { "1" } else { "0" };
+    let colors = s.arrow_colors.map(|c| c.map(|v| format!("{v:06X}")).unwrap_or_default()).join(",");
     let out = format!(
-        "theme_idx\t{}\ncustom_theme\t{}\ntext_pct\t{}\nui_pct\t{}\ntabs_only\t{}\ndiscord_rpc\t{}\nhide_shot\t{}\nhide_rec\t{}\nshow_opp\t{}\nshow_arrows\t{}\nshow_eval\t{}\nshow_pv\t{}\nbest_only\t{}\nmove_class\t{}\ndepth\t{}\nhuman_elo\t{}\nengine\t{}\nstockfish_path\t{}\nhotkey_ui\t{}\nhotkey_pause\t{}\nhotkey_hide\t{}\n",
+        "arrow_colors\t{colors}\ntheme_idx\t{}\ncustom_theme\t{}\ntext_pct\t{}\nui_pct\t{}\ntabs_only\t{}\ndiscord_rpc\t{}\nhide_shot\t{}\nhide_rec\t{}\nshow_opp\t{}\nshow_arrows\t{}\nshow_eval\t{}\nshow_pv\t{}\nbest_only\t{}\nmove_class\t{}\ndepth\t{}\nhuman_elo\t{}\nengine\t{}\nstockfish_path\t{}\nhotkey_ui\t{}\nhotkey_pause\t{}\nhotkey_hide\t{}\n",
         s.theme_idx,
         s.custom_theme_path.replace(['\t', '\r', '\n'], ""),
         s.text_pct,

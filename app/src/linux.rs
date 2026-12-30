@@ -7,13 +7,20 @@ use std::time::{Duration, Instant};
 use tiny_http::{Method, Response, Server};
 
 static LEVEL: AtomicI32 = AtomicI32::new(1600);
-static BOARD: Mutex<Option<(String, bool, Instant)>> = Mutex::new(None);
+#[derive(Clone, PartialEq)]
+struct Board {
+    fen: String,
+    black: bool,
+    id: String,
+    result: String,
+}
+static BOARD: Mutex<Option<(Board, Instant)>> = Mutex::new(None);
 static RESULT: Mutex<Value> = Mutex::new(Value::Null);
 
 fn snapshot() -> Value {
     let level = LEVEL.load(Ordering::Relaxed);
     let mut result = RESULT.lock().unwrap().clone();
-    if result["level"] != level {
+    if result["level"] != level && result["review"]["outcome"].is_null() {
         result = json!({"status":"Waiting for board"});
     }
     result["engine"] = json!(engine::label(level));
@@ -33,7 +40,13 @@ fn receive(server: Server) {
                     Some("dom_sync") => {
                         *board = msg["fen"].as_str()
                             .filter(|_| msg["coachBlocked"] != true)
-                            .map(|fen| (fen.to_owned(), msg["myColor"] == "b", Instant::now()));
+                            .map(|fen| (Board {
+                                fen: fen.to_owned(),
+                                black: msg["myColor"] == "b",
+                                id: format!("{}/{}", msg["site"].as_str().unwrap_or_default(),
+                                    msg["gameId"].as_str().unwrap_or_default()),
+                                result: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
+                            }, Instant::now()));
                     }
                     _ => {}
                 }
@@ -50,31 +63,41 @@ fn receive(server: Server) {
 
 fn analyze() {
     let mut previous = None;
+    let mut game = crate::review::Game::default();
     loop {
         std::thread::sleep(Duration::from_millis(80));
         let level = LEVEL.load(Ordering::Relaxed);
         let board = BOARD.lock().unwrap().clone()
-            .filter(|(_, _, t)| t.elapsed().as_secs() < 12)
-            .map(|(fen, black, _)| (fen, black, level));
+            .filter(|(_, t)| t.elapsed().as_secs() < 12)
+            .map(|(board, _)| (board, level));
         if board == previous { continue; }
         previous = board.clone();
-        *RESULT.lock().unwrap() = Value::Null;
-        let Some((fen, black, _)) = board else { continue };
-        let Some(pos) = chess::Position::from_fen(&fen) else { continue };
+        let Some((board, _)) = board else {
+            if game.review.outcome.is_none() { *RESULT.lock().unwrap() = Value::Null; }
+            continue;
+        };
+        let Some(pos) = chess::Position::from_fen(&board.fen) else { continue };
+        let black = board.black;
+        let me = if black { chess::Color::Black } else { chess::Color::White };
         let kind = if level == 0 { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin };
         let engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
         let (depth, ms) = engine::limits(level, 8);
-        let lines = engine.search(&pos, depth, ms);
+        game.observe(&pos, me, &board.id, &board.result, &engine);
+        let finished = game.review.outcome.is_some();
+        let lines = if finished { Vec::new() } else { engine.search(&pos, depth, ms) };
+        game.lines = if !lines.is_empty() && depth < 7 {
+            engine.search(&pos, 7, 450)
+        } else { lines.clone() };
         let rows: Vec<_> = lines.iter().map(|l| json!({
             "mv": l.mv.uci(), "eval": chess::format_eval(l.cp, l.mate),
             "pv": l.pv.iter().skip(1).take(3).map(|m| m.uci()).collect::<Vec<_>>().join(" ")
         })).collect();
-        let status = if !rows.is_empty() { "Live" } else if pos.legal_moves().is_empty() {
+        let status = if !rows.is_empty() { "Live" } else if finished {
             "Game over"
         } else { "Stockfish unavailable" };
         let win = lines.first().map_or(50.0, |l| l.win);
         *RESULT.lock().unwrap() = json!({
-            "level":level, "status":status, "fen":pos.to_fen(), "tab_active":true,
+            "review":game.review.json(), "level":level, "status":status, "fen":pos.to_fen(), "tab_active":true,
             "my_color":if black { "Black" } else { "White" },
             "eval_pct":if pos.turn == chess::Color::White { win } else { 100.0-win },
             "best_move":rows.first().map(|r| &r["mv"]), "eval":rows.first().map(|r| &r["eval"]),

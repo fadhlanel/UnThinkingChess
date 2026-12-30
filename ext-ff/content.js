@@ -465,6 +465,42 @@
     };
   }
 
+  // Send only a public game identifier and a normalized result.
+  function gameId() {
+    const path = location.pathname;
+    if (SITE === "Lichess") return path.match(/^\/(?:[a-z]{2}\/)?([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4})?(?:\/|$)/)?.[1] || "";
+    return path.match(/\/(?:game|analysis\/game)\/(?:live|daily)\/(\d+)/)?.[1] || "";
+  }
+
+  function parseResult(text, me) {
+    const t = text.toLowerCase().replace(/[\u2013\u2014\u2212]/g, "-").replace(/\s+/g, " ").trim();
+    if (/\b(?:aborted|dibatalkan)\b/.test(t)) return "aborted";
+    if (/(?:½|1\/2)\s*-\s*(?:½|1\/2)|\b(?:drawn|stalemate|remis|seri)\b|^(?:game )?draw(?:$|\s+by\b|[.!])/.test(t)) return "1/2-1/2";
+    if (/\b1\s*-\s*0\b|\bwhite (?:won|wins|is victorious)|\bputih menang\b/.test(t)) return "1-0";
+    if (/\b0\s*-\s*1\b|\bblack (?:won|wins|is victorious)|\bhitam menang\b/.test(t)) return "0-1";
+    if (/\bwhite (?:resigned|ran out of time|time out|left the game)\b/.test(t)) return "0-1";
+    if (/\bblack (?:resigned|ran out of time|time out|left the game)\b/.test(t)) return "1-0";
+    const won = /\b(?:you (?:win|won)|anda menang|kamu menang|victory)\b/.test(t);
+    const lost = /\b(?:you (?:lose|lost)|anda kalah|kamu kalah|defeat)\b/.test(t);
+    if (won !== lost) return won === (me === "w") ? "1-0" : "0-1";
+    if (/\b(?:game over|game finished|permainan selesai)\b/.test(t)) return "finished";
+    return "";
+  }
+
+  function readResult(me) {
+    const selector = SITE === "Lichess"
+      ? ".round__app .result-wrap, .round__app .result, .round__app .status, .analyse__moves .result"
+      : ".game-over-header-title, .game-over-header-title-component, .game-over-header-subtitle, [data-cy='game-over-modal'], .game-over-modal-content, .game-over-modal, .move-list-result, [data-cy='game-result'], .game-over-header";
+    let fallback = "";
+    for (const el of document.querySelectorAll(selector)) {
+      if (!el.getClientRects().length) continue;
+      const score = parseResult(el.innerText || "", me);
+      if (score && score !== "finished") return score;
+      if (score) fallback = score;
+    }
+    return fallback;
+  }
+
   function readState() {
     if (SITE === "Lichess") return readLichess();
     if (SITE === "Duolingo") return readDuolingo();
@@ -502,7 +538,9 @@
       }
       wasSyncingGame = true;
       const s = res.sync;
-      const key = `${s.site}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
+      s.gameId = gameId();
+      s.gameResult = readResult(s.myColor);
+      const key = `${s.site}|${s.gameId}|${s.gameResult}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
       if (key !== lastKey || now - lastSent > 700) {
         lastKey = key;
         lastSent = now;

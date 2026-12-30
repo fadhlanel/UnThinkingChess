@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "UnChess Reader",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Read-only isolated-world board reader for UnChess (Firefox / Zen)",
   "permissions": [
     "*://*.chess.com/*",

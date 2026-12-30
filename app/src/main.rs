@@ -7,8 +7,8 @@ mod discord;
 mod engine;
 #[cfg(target_os = "windows")]
 mod mods;
-#[cfg(target_os = "windows")]
 mod openings;
+mod review;
 #[cfg(target_os = "windows")]
 mod settings;
 #[cfg(target_os = "windows")]
@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::chess::{self, Color, Line, Move, PieceKind, Position};
+use crate::chess::{self, Color, Line, PieceKind, Position};
 use crate::discord;
 use crate::display;
 use crate::engine;
@@ -60,7 +60,7 @@ use crate::mods;
 use crate::openings::{self, Category};
 use crate::settings;
 use crate::theme;
-use crate::ui::{self, Arrow, Badge, ClassCounts, Hit, Row, Surface, UiState};
+use crate::ui::{self, Arrow, Badge, Hit, Row, Surface, UiState};
 use crate::updater::{self, UpdateState};
 use crate::win::*;
 
@@ -92,16 +92,16 @@ fn tunnel_json(value: &str) -> String {
 }
 
 fn tunnel_state() -> String {
-    if !TAB_VISIBLE.load(Ordering::Relaxed) || unsafe { GetTickCount64() }.saturating_sub(LAST_DOM_MS.load(Ordering::Relaxed)) > TAB_STALE_MS {
+    let st = app().lock().unwrap();
+    if st.state.review.outcome.is_none() && (!TAB_VISIBLE.load(Ordering::Relaxed) || unsafe { GetTickCount64() }.saturating_sub(LAST_DOM_MS.load(Ordering::Relaxed)) > TAB_STALE_MS) {
         return r#"{"status":"Keep the game visible in a separate window"}"#.into();
     }
-    let st = app().lock().unwrap();
     let s = &st.state;
     let lines = s.rows.iter().map(|r| serde_json::json!({
         "uci": r.uci, "mv": r.mv, "eval": r.eval, "pv": r.pv
     })).collect::<Vec<_>>();
     serde_json::json!({
-        "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
+        "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
         "eval":s.head_eval, "eval_pct":s.eval_white_pct, "engine":engine::label(s.human_elo),
         "status":s.status, "tab_active":st.tab_active, "my_color":s.my_color, "lines":lines
     }).to_string()
@@ -131,7 +131,8 @@ struct DomSnap {
     box_: BoardBox,
     pos: Position,
     my_color: Color,
-    last_move: Option<Move>,
+    game_id: String,
+    result: String,
     coach_blocked: bool,
     site: String,
 }
@@ -516,14 +517,14 @@ fn handle_payload(body: &str) -> Option<String> {
         let y = jnum(body, "y").unwrap_or(0.0).round() as i32;
         let cell = jnum(body, "cell").unwrap_or(64.0).round() as i32;
         if cell < 20 { return None; }
-        let last_move = jstr(body, "lastMove").and_then(|s| Move::from_uci(&s));
         let coach_blocked = jbool(body, "coachBlocked").unwrap_or(false);
         let site = jstr(body, "site").unwrap_or_else(|| "Chess.com".into());
         *dom().lock().unwrap() = Some(DomSnap {
             box_: BoardBox { x, y, cell },
             pos,
             my_color,
-            last_move,
+            game_id: format!("{site}/{}", jstr(body, "gameId").unwrap_or_default()),
+            result: jstr(body, "gameResult").unwrap_or_default(),
             coach_blocked,
             site: site.clone(),
         });
@@ -656,51 +657,11 @@ fn serve_http() {
     }
 }
 
-fn classify_move(loss: f64, gap: f64, is_top: bool, is_sac: bool, is_mate: bool, best_win: f64, is_book: bool, is_forced: bool) -> (&'static str, &'static str, u32) {
-    // Aligned to Chess.com Expected Points Loss (EPL) thresholds
-    if is_forced {
-        ("best", "\u{2605}", 0x81B64C)
-    } else if is_book && loss <= 2.0 {
-        ("book", "B", 0xA88865)
-    } else if is_sac && (is_top || loss <= 0.5) && best_win < 85.0 && gap >= 10.0 {
-        ("brilliant", "!!", 0x1BACA6)
-    } else if is_top && ((gap >= 12.0 && best_win < 88.0) || is_mate) {
-        ("great", "!", 0x5C8BB0)
-    } else if is_top || loss <= 0.5 {
-        ("best", "\u{2605}", 0x81B64C)
-    } else if loss <= 2.0 {
-        ("excellent", "\u{2713}", 0x96BC4B)
-    } else if loss <= 5.0 {
-        ("good", "\u{2713}", 0x96AF8B)
-    } else if loss <= 10.0 {
-        ("inaccuracy", "?!", 0xF7C631)
-    } else if loss <= 20.0 {
-        ("mistake", "?", 0xE6912C)
-    } else {
-        ("blunder", "??", 0xCA3431)
-    }
-}
-
-fn is_any_book_move(pb: &Position, mv: Move) -> bool {
-    for cat in [Category::Gambit, Category::Defense, Category::Strategy] {
-        for idx in 0..20 {
-            if openings::lookup(pb, cat, idx) == Some(mv) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn engine_loop() {
     *ENGINE_WAKE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(std::thread::current());
-    let mut prev_pos: Option<Position> = None;
-    let mut prev_class: Vec<Line> = Vec::new();
-    let mut prev_class_hash: u64 = 0;
+    let mut game = crate::review::Game::default();
     let mut cached_key: u64 = 0;
     let mut cached_lines: Vec<Line> = Vec::new();
-    let mut losses: Vec<f64> = Vec::new();
-    let mut counts = ClassCounts::default();
     let mut notify_until: u64 = 0;
 
     loop {
@@ -722,8 +683,7 @@ fn engine_loop() {
             )
         };
         if reset_req {
-            losses.clear();
-            counts = ClassCounts::default();
+            game.review.clear_counts();
         }
         if !bfg && display::mode() == 0 { continue; }
         let engine_path = sf_path.clone();
@@ -732,7 +692,7 @@ fn engine_loop() {
             stockfish_path: Some(sf_path).filter(|p| !p.trim().is_empty()),
         });
 
-        let (bbox, pos, my_color, played_mv, site, changed) = {
+        let (bbox, pos, my_color, site, game_id, reported) = {
             let guard = dom().lock().unwrap();
             let Some(ref d) = *guard else { continue; };
             if d.coach_blocked || d.pos.sq.iter().all(|s| s.is_none()) {
@@ -746,20 +706,17 @@ fn engine_loop() {
                 st.state.rev = st.state.rev.wrapping_add(1);
                 continue;
             }
-            let ch = prev_pos.as_ref().map(|p| p.sq != d.pos.sq || p.turn != d.pos.turn).unwrap_or(true);
-            let mut pmv = if ch { d.last_move } else { None };
-            if ch && pmv.is_none() {
-                if let Some(ref pb) = prev_pos {
-                    for mv in pb.legal_moves() {
-                        if pb.make_move(mv).sq == d.pos.sq {
-                            pmv = Some(mv);
-                            break;
-                        }
-                    }
-                }
-            }
-            (d.box_, d.pos.clone(), d.my_color, pmv, d.site.clone(), ch)
+            (d.box_, d.pos.clone(), d.my_color, d.site.clone(), d.game_id.clone(), d.result.clone())
         };
+        let change = game.observe(&pos, my_color, &game_id, &reported, &engine);
+        let changed = change.changed;
+        let finished = game.review.outcome.is_some();
+        let classify = !finished && (mc_en || display::mode() != 0);
+        if change.reset {
+            cached_lines.clear();
+            cached_key = 0;
+            notify_until = 0;
+        }
 
         let my_turn = pos.turn == my_color;
         let flipped = my_color == Color::Black;
@@ -768,53 +725,18 @@ fn engine_loop() {
         let mut opp_up: Option<String> = None;
 
         if changed {
-            if let (Some(mv), Some(ref pb)) = (played_mv, &prev_pos) {
-                let mtxt = chess::describe_move(pb, mv);
-                let who = if pb.turn == Color::White { "White" } else { "Black" };
-                if pb.turn != my_color {
-                    opp_up = Some(format!("Opponent played {mtxt} \u{2014} Your turn"));
+            if let Some(played) = change.played {
+                let mv = played.mv;
+                let mtxt = played.text;
+                let who = if played.by == Color::White { "White" } else { "Black" };
+                if played.by != my_color && !finished {
+                    opp_up = Some(format!("Opponent played {mtxt} - Your turn"));
                     notify_until = now + 4500;
                 } else {
                     opp_up = Some(String::new());
                     notify_until = 0;
                 }
-                if mc_en && !prev_class.is_empty() && prev_class_hash == pb.hash() {
-                    let best = &prev_class[0];
-                    let gap = prev_class.get(1).map(|s| (best.win - s.win).max(0.0)).unwrap_or(0.0);
-                    let played = prev_class.iter().find(|l| l.mv == mv);
-                    let is_top = played.map(|p| p.rank == 1).unwrap_or(false);
-                    let loss = if let Some(p) = played {
-                        (best.win - p.win).max(0.0)
-                    } else {
-                        // Exact same depth (8) & generous budget as prev_class to avoid horizon mismatch
-                        let opp = engine.search(&pos, 7, 450);
-                        let after = opp.first().map(|l| 100.0 - l.win).unwrap_or(best.win);
-                        (best.win - after).max(0.0)
-                    };
-                    let val = |k: PieceKind| match k {
-                        PieceKind::Pawn => 1, PieceKind::Knight | PieceKind::Bishop => 3,
-                        PieceKind::Rook => 5, PieceKind::Queen => 9, PieceKind::King => 0,
-                    };
-                    let mv_v = pb.sq[mv.from as usize].map(|p| val(p.kind)).unwrap_or(0);
-                    let cp_v = pb.sq[mv.to as usize].map(|p| val(p.kind)).unwrap_or(0);
-                    let is_sac = pos.is_attacked(mv.to, pos.turn) && mv_v >= 3 && mv_v > cp_v;
-                    let is_book = is_any_book_move(pb, mv);
-                    let is_forced = pb.legal_moves().len() == 1;
-                    let (key, sym, col) = classify_move(loss, gap, is_top, is_sac, best.mate.is_some(), best.win, is_book, is_forced);
-                    // Only count YOUR moves in accuracy & Game Review totals (not opponent's)
-                    if pb.turn == my_color {
-                        match key {
-                            "brilliant" => counts.brilliant += 1,
-                            "great" => counts.great += 1,
-                            "best" => counts.best += 1,
-                            "book" => counts.book += 1,
-                            "excellent" | "good" => counts.good += 1,
-                            "inaccuracy" => counts.inaccuracy += 1,
-                            "mistake" => counts.mistake += 1,
-                            _ => counts.blunder += 1,
-                        }
-                        losses.push(loss);
-                    }
+                if let Some((key, sym, col, loss)) = played.grade.filter(|_| mc_en) {
                     let (cx, cy) = bbox.center(mv.to, flipped);
                     badge_up = Some(Badge {
                         active: true,
@@ -826,7 +748,7 @@ fn engine_loop() {
                     });
                     note_up = Some(format!(
                         "{who} played {mtxt} \u{2014} {key}{}",
-                        if is_top { String::new() } else { format!(" (\u{2212}{}%)", loss.round() as i32) }
+                        if loss < 0.5 { String::new() } else { format!(" (\u{2212}{}%)", loss.round() as i32) }
                     ));
                 }
             }
@@ -835,14 +757,14 @@ fn engine_loop() {
             notify_until = 0;
         }
 
-        let active_turn = enabled && (my_turn || show_opp);
+        let active_turn = !finished && enabled && (my_turn || show_opp);
         let (eff_d, eff_ms) = engine::limits(human_elo, depth);
         use std::hash::{Hash, Hasher};
         let mut config = std::collections::hash_map::DefaultHasher::new();
-        (human_elo, &engine_path).hash(&mut config);
+        (human_elo, &engine_path, classify).hash(&mut config);
         let search_key = config.finish() ^ pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
 
-        let mut lines = if active_turn || mc_en {
+        let mut lines = if active_turn || classify {
             if cached_key == search_key && (!cached_lines.is_empty() || human_elo == 0) {
                 cached_lines.clone()
             } else {
@@ -855,22 +777,17 @@ fn engine_loop() {
                         else { 70 + (now % 90) };
                     std::thread::sleep(Duration::from_millis(delay));
                 }
-                prev_class = if mc_en {
+                game.lines = if classify {
                     if eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
                 } else {
                     Vec::new()
                 };
-                prev_class_hash = if mc_en && !prev_class.is_empty() { pos.hash() } else { 0 };
                 cached_key = search_key;
                 cached_lines = found.clone();
-                prev_pos = Some(pos.clone());
                 found
             }
         } else {
             if changed {
-                prev_pos = Some(pos.clone());
-                prev_class.clear();
-                prev_class_hash = 0;
                 cached_key = 0;
                 cached_lines.clear();
             }
@@ -919,7 +836,6 @@ fn engine_loop() {
             else { format!("Black +{}", -mat_diff) };
         let phase_lbl = if cnt >= 26 && np >= 10 { "Opening" } else if np <= 4 { "Endgame" } else { "Middlegame" };
 
-        let cols = if my_turn { [0xFFFFFFu32, 0x242424, 0xABABAB] } else { [0x141414u32, 0xDDDDDD, 0x777777] };
         let look = [(0.115, 1.0, 0.14, 0.26), (0.078, 0.92, 0.12, 0.24), (0.062, 0.85, 0.10, 0.22)];
         let max_show = if best_only { 1 } else { 3 };
         let mut arrows = Vec::new();
@@ -937,7 +853,6 @@ fn engine_loop() {
                     y1: (fy + (dy / len) * c * tl) / sc,
                     x2: (tx - (dx / len) * c * hd) / sc,
                     y2: (ty - (dy / len) * c * hd) / sc,
-                    color: cols[i],
                     width: (c * w_m) / sc,
                     opacity: op,
                 });
@@ -955,10 +870,6 @@ fn engine_loop() {
             }).collect()
         } else {
             Vec::new()
-        };
-        let acc = if losses.is_empty() { 100 } else {
-            let avg = losses.iter().sum::<f64>() / losses.len() as f64;
-            (103.1668 * (-0.04354 * avg).exp() - 3.1669).round().clamp(0.0, 100.0) as i32
         };
         let eval_wp = if let Some(top) = lines.first() {
             if let Some(m) = top.mate {
@@ -981,12 +892,18 @@ fn engine_loop() {
             st.state.phase = phase_lbl.into();
             st.state.material = mat_lbl;
             st.state.fen = pos.to_fen();
-            st.state.accuracy = acc;
-            st.state.counts = counts.clone();
+            st.state.review = game.review.clone();
+            if change.reset || finished {
+                st.state.opp_notify.clear();
+                st.state.note.clear();
+                st.state.badge.active = false;
+            }
             st.state.eval_white_pct = eval_wp;
             st.state.head_eval = rows.first().map(|r| r.eval.clone()).unwrap_or_default();
             st.state.subtitle = if my_turn { "BEST MOVES".into() } else { "OPPONENT MOVES".into() };
-            st.state.status = if active_turn && human_elo == 0 && rows.is_empty() && !pos.legal_moves().is_empty() {
+            st.state.status = if finished {
+                "Game finished".into()
+            } else if active_turn && human_elo == 0 && rows.is_empty() && !pos.legal_moves().is_empty() {
                 "Stockfish unavailable - check path".into()
             } else if !enabled {
                 "Cheats paused \u{2014} enable in Home tab".into()
@@ -1051,6 +968,10 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
             if ui::in_rect(rect, fx, fy) { return Hit::SetDisplay(i); }
         }
         if ui::in_rect(&b.set_sf_path, fx, fy) { return Hit::SetStockfishPath; }
+        for (i, rc) in b.arrow_colors.iter().enumerate() {
+            if ui::in_rect(rc, fx, fy) { return Hit::SetArrowColor(i); }
+        }
+        if ui::in_rect(&b.reset_colors, fx, fy) { return Hit::ResetArrowColors; }
         if ui::in_rect(&b.set_reset, fx, fy) { return Hit::SetReset; }
     } else if s_snap.active_tab == 3 {
         if s_snap.mod_cfg_idx.is_some() {
@@ -1175,6 +1096,17 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 render_all(true);
                 return 0;
             }
+            if let Hit::SetArrowColor(i) = t {
+                let rgb = app().lock().unwrap().state.arrow_palette(true)[i];
+                if let Some(color) = pick_color(hwnd, rgb) {
+                    let mut st = app().lock().unwrap();
+                    st.state.arrow_colors[i] = Some(color);
+                    settings::save(&st.state);
+                    st.state.rev = st.state.rev.wrapping_add(1);
+                }
+                render_all(true);
+                return 0;
+            }
             if t == Hit::SetThemeCustom {
                 if let Some(path) = pick_file(hwnd, "Load Custom Theme", &[("Theme Files (*.json;*.txt)", "*.json;*.txt"), ("All Files", "*.*")]) {
                     let mut st = app().lock().unwrap();
@@ -1269,7 +1201,13 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::SetHotkeyPause => { st.state.bind_pending = if st.state.bind_pending == 1 { usize::MAX } else { 1 }; }
                     Hit::SetHotkeyHide => { st.state.bind_pending = if st.state.bind_pending == 2 { usize::MAX } else { 2 }; }
                     Hit::SetDisplay(_) => unreachable!(),
+                    Hit::SetArrowColor(_) => unreachable!(),
+                    Hit::ResetArrowColors => {
+                        st.state.arrow_colors = [None; 3];
+                        settings::save(&st.state);
+                    }
                     Hit::SetReset => {
+                        st.state.arrow_colors = [None; 3];
                         st.state.theme_idx = 0;
                         st.state.custom_theme_path.clear();
                         st.state.text_pct = 100;
@@ -1305,10 +1243,12 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         };
                         st.state.update_status = format!("v{} \u{00B7} {}", updater::CURRENT_VERSION, st.state.update_channel.label());
                     }
-                    Hit::MoveClassToggle => st.state.move_class = !st.state.move_class,
+                    Hit::MoveClassToggle => {
+                        st.state.move_class = !st.state.move_class;
+                        settings::save(&st.state);
+                    }
                     Hit::ResetStats => {
-                        st.state.accuracy = 100;
-                        st.state.counts = ClassCounts::default();
+                        st.state.review.clear_counts();
                         st.reset_stats = true;
                     }
                     Hit::OppToggle => st.state.show_opp = !st.state.show_opp,

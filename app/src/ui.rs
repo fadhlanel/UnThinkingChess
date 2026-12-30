@@ -48,7 +48,6 @@ pub struct Arrow {
     pub y1: f64,
     pub x2: f64,
     pub y2: f64,
-    pub color: u32,
     pub width: f64,
     pub opacity: f64,
 }
@@ -72,18 +71,6 @@ pub struct Badge {
     pub radius: f64,
     pub color: u32,
     pub symbol: String,
-}
-
-#[derive(Clone, Default)]
-pub struct ClassCounts {
-    pub brilliant: u16,
-    pub great: u16,
-    pub best: u16,
-    pub book: u16,
-    pub good: u16,
-    pub inaccuracy: u16,
-    pub mistake: u16,
-    pub blunder: u16,
 }
 
 #[derive(Clone)]
@@ -115,13 +102,13 @@ pub struct UiState {
     pub mod_cfg_idx: Option<usize>, // Some(idx) opens Minecraft Mod Menu-style config screen
     pub mods: Vec<ModItem>,
     pub theme_idx: usize,
+    pub arrow_colors: [Option<u32>; 3],
     pub custom_theme_path: String,
     pub text_pct: i32,
     pub ui_pct: i32,
     pub supported_tabs_only: bool,
     pub my_turn: bool,
-    pub accuracy: i32,
-    pub counts: ClassCounts,
+    pub review: crate::review::Review,
     pub eval_white_pct: f64,
     pub panel_x: f64,
     pub panel_y: f64,
@@ -145,6 +132,20 @@ pub struct UiState {
     pub arrows: Vec<Arrow>,
     pub badge: Badge,
     pub rev: u64,
+}
+
+impl UiState {
+    pub fn arrow_palette(&self, my_turn: bool) -> [u32; 3] {
+        let base = crate::theme::get(self.theme_idx);
+        let defaults = if base.name == "Mono" && self.custom_theme_path.is_empty() {
+            if my_turn { [0xFFFFFF, 0x242424, 0xABABAB] } else { [0x141414, 0xDDDDDD, 0x777777] }
+        } else {
+            let th = if self.custom_theme_path.is_empty() { base }
+                else { crate::theme::load_custom_overrides(&self.custom_theme_path, base) };
+            if my_turn { [th.accent_hi, th.btn, th.text_m] } else { [th.btn, th.accent_hi, th.text_m] }
+        };
+        std::array::from_fn(|i| self.arrow_colors[i].unwrap_or(defaults[i]) & 0xFFFFFF)
+    }
 }
 
 impl Default for UiState {
@@ -177,13 +178,13 @@ impl Default for UiState {
             mod_cfg_idx: None,
             mods: crate::mods::default_mods(),
             theme_idx: 0,
+            arrow_colors: [None; 3],
             custom_theme_path: String::new(),
             text_pct: 100,
             ui_pct: 100,
             supported_tabs_only: true,
             my_turn: true,
-            accuracy: 100,
-            counts: ClassCounts::default(),
+            review: crate::review::Review::default(),
             eval_white_pct: 50.0,
             panel_x: 80.0,
             panel_y: 80.0,
@@ -274,6 +275,8 @@ pub enum Hit {
     SetHotkeyHide,
     SetDisplay(usize),
     SetStockfishPath,
+    SetArrowColor(usize),
+    ResetArrowColors,
     SetReset,
 }
 
@@ -327,6 +330,8 @@ pub struct HitBoxes {
     pub set_hotkey_hide: RectF,
     pub set_display: [RectF; 3],
     pub set_sf_path: RectF,
+    pub arrow_colors: [RectF; 3],
+    pub reset_colors: RectF,
     pub set_reset: RectF,
 }
 
@@ -356,7 +361,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         return h + 38.0 + body_h + 46.0;
     }
     if s.active_tab == 4 {
-        return h + 422.0;
+        return h + 460.0;
     }
     if s.picker_open {
         return h + 32.0 + 26.0 + 10.0 * 23.0 + 14.0;
@@ -495,6 +500,11 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         y: body_top + 308.0 * sc, width: display_w, height: 28.0 * sc,
     });
     let set_sf_path = RectF { x: fw - pad - 72.0 * sc, y: body_top + 348.0 * sc, width: 64.0 * sc, height: 20.0 * sc };
+    let arrow_colors = std::array::from_fn(|i| RectF {
+        x: fw - pad - (173.0 - 39.0 * i as f32) * sc, y: body_top + 388.0 * sc,
+        width: 34.0 * sc, height: 25.0 * sc,
+    });
+    let reset_colors = RectF { x: fw - pad - 56.0 * sc, y: body_top + 388.0 * sc, width: 49.0 * sc, height: 25.0 * sc };
     let set_reset = RectF { x: pad, y: fh - 34.0 * sc, width: fw - pad * 2.0, height: 24.0 * sc };
 
     HitBoxes {
@@ -513,7 +523,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
         mod_filters, mod_add, mod_rows,
         cfg_back, cfg_primary, cfg_minus, cfg_plus, cfg_b1, cfg_b2, cfg_reset, cfg_done,
-        set_themes, set_custom, set_text_m, set_text_p, set_ui_m, set_ui_p, set_tabs_only, set_hotkey_ui, set_hotkey_pause, set_hotkey_hide, set_display, set_sf_path, set_reset,
+        set_themes, set_custom, set_text_m, set_text_p, set_ui_m, set_ui_p, set_tabs_only, set_hotkey_ui, set_hotkey_pause, set_hotkey_hide, set_display, set_sf_path, arrow_colors, reset_colors, set_reset,
     }
 }
 
@@ -933,7 +943,7 @@ pub unsafe fn present(hwnd: HWND, dc: HDC, screen: HDC, w: i32, h: i32) {
     UpdateLayeredWindow(hwnd, screen, null_mut(), &sz, dc, &src, 0, &blend, ULW_ALPHA);
 }
 
-unsafe fn draw_arrow(g: *mut c_void, a: &Arrow, sc: f64, vx: i32, vy: i32) {
+unsafe fn draw_arrow(g: *mut c_void, a: &Arrow, color: u32, sc: f64, vx: i32, vy: i32) {
     let x1 = (a.x1 * sc) as f32 - vx as f32;
     let y1 = (a.y1 * sc) as f32 - vy as f32;
     let x2 = (a.x2 * sc) as f32 - vx as f32;
@@ -944,7 +954,7 @@ unsafe fn draw_arrow(g: *mut c_void, a: &Arrow, sc: f64, vx: i32, vy: i32) {
     if len < 2.0 { return; }
     let w = (a.width * sc).max(2.5) as f32;
     let alpha = ((a.opacity.clamp(0.0, 1.0) * 255.0).round() as u32) << 24;
-    let argb = alpha | (a.color & 0x00FFFFFF);
+    let argb = alpha | (color & 0x00FFFFFF);
     let ang = dy.atan2(dx);
     let head_l = (w * 2.4).max(10.0 * sc as f32);
     let head_w = (w * 1.15).max(6.0 * sc as f32);
@@ -1022,7 +1032,10 @@ pub unsafe fn render_arrows(surf: &mut Surface, hwnd: HWND, s: &UiState, d_scale
         if let Some(gp) = mk_gp(surf) {
             GdipGraphicsClear(gp.0, 0x00000000);
             if s.enabled {
-                for a in s.arrows.iter().rev() { draw_arrow(gp.0, a, d_scale, vx, vy); }
+                let colors = s.arrow_palette(s.my_turn);
+                for (a, color) in s.arrows.iter().zip(colors).rev() {
+                    draw_arrow(gp.0, a, color, d_scale, vx, vy);
+                }
             }
             if s.badge.active { draw_badge(gp.0, &s.badge, d_scale, vx, vy); }
         }
@@ -1223,23 +1236,23 @@ pub unsafe fn render_panel(
 
                 let sy = b.move_class.y + b.move_class.height + 9.0 * sc;
                 text(g, &format!("{} \u{00B7} {} \u{00B7} {}", s.my_color, s.phase, s.material), 9.8 * sc * tx_scale, false, th.text_s, pad, sy, 195.0 * sc, 16.0 * sc, 0);
-                text(g, &format!("{}% acc", s.accuracy), 10.4 * sc * tx_scale, true, th.accent_hi, pad + 195.0 * sc, sy, fw - pad * 2.0 - 195.0 * sc, 16.0 * sc, 2);
+                text(g, &format!("{}% acc", s.review.accuracy()), 10.4 * sc * tx_scale, true, th.accent_hi, pad + 195.0 * sc, sy, fw - pad * 2.0 - 195.0 * sc, 16.0 * sc, 2);
 
                 let ab_y = sy + 20.0 * sc;
                 fill_rr(g, th.track, pad, ab_y, fw - pad * 2.0, 6.0 * sc, 3.0 * sc);
-                fill_rr(g, th.accent, pad, ab_y, (fw - pad * 2.0) * (s.accuracy.clamp(0, 100) as f32 / 100.0), 6.0 * sc, 3.0 * sc);
+                fill_rr(g, th.accent, pad, ab_y, (fw - pad * 2.0) * (s.review.accuracy().clamp(0, 100) as f32 / 100.0), 6.0 * sc, 3.0 * sc);
 
                 // Clean 2x4 grid of move classification badges (no cramped 1x8)
                 let chip_y = ab_y + 12.0 * sc;
                 let items = [
-                    ("!!", "Brilliant", s.counts.brilliant, C_TEAL),
-                    ("!", "Great", s.counts.great, C_BLUE),
-                    ("\u{2605}", "Best", s.counts.best, C_ACCENT),
-                    ("B", "Book", s.counts.book, C_BOOK),
-                    ("\u{2713}", "Good", s.counts.good, 0xFFD1D1D1),
-                    ("?!", "Inacc.", s.counts.inaccuracy, C_YELLOW),
-                    ("?", "Mistake", s.counts.mistake, C_ORANGE),
-                    ("??", "Blunder", s.counts.blunder, C_RED),
+                    ("!!", "Brilliant", s.review.counts.brilliant, C_TEAL),
+                    ("!", "Great", s.review.counts.great, C_BLUE),
+                    ("\u{2605}", "Best", s.review.counts.best, C_ACCENT),
+                    ("B", "Book", s.review.counts.book, C_BOOK),
+                    ("\u{2713}", "Good", s.review.counts.good, 0xFFD1D1D1),
+                    ("?!", "Inacc.", s.review.counts.inaccuracy, C_YELLOW),
+                    ("?", "Mistake", s.review.counts.mistake, C_ORANGE),
+                    ("??", "Blunder", s.review.counts.blunder, C_RED),
                 ];
                 let gap = 5.0 * sc;
                 let cw = (fw - pad * 2.0 - gap * 3.0) / 4.0;
@@ -1443,6 +1456,22 @@ pub unsafe fn render_panel(
                 stroke_rr(g, if hover == Hit::SetStockfishPath { th.accent } else { th.border }, 1.0, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 4.0 * sc);
                 text(g, "Select\u{2026}", 9.0 * sc, true, th.text_s, b.set_sf_path.x, b.set_sf_path.y, b.set_sf_path.width, b.set_sf_path.height, 1);
 
+                let rc = b.reset_colors;
+                fill_rr(g, th.card, pad, rc.y - 5.0 * sc, fw - pad * 2.0, 35.0 * sc, 6.0 * sc);
+                text(g, "Arrow colors", 9.6 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, rc.y, 100.0 * sc, rc.height, 0);
+                let palette = s.arrow_palette(true);
+                for (i, swatch) in b.arrow_colors.iter().enumerate() {
+                    let rgb = palette[i];
+                    let light = ((rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114) > 140000;
+                    fill_rr(g, 0xFF000000 | rgb, swatch.x, swatch.y, swatch.width, swatch.height, 5.0 * sc);
+                    stroke_rr(g, if hover == Hit::SetArrowColor(i) { th.accent_hi } else { th.text_m }, 1.0,
+                        swatch.x, swatch.y, swatch.width, swatch.height, 5.0 * sc);
+                    text(g, &format!("{}", i + 1), 10.0 * sc * tx_scale, true, if light { 0xFF101010 } else { 0xFFFFFFFF },
+                        swatch.x, swatch.y, swatch.width, swatch.height, 1);
+                }
+                fill_rr(g, if hover == Hit::ResetArrowColors { th.btn_hov } else { th.btn }, rc.x, rc.y, rc.width, rc.height, 5.0 * sc);
+                text(g, "Reset", 9.2 * sc * tx_scale, true, th.text_p, rc.x, rc.y, rc.width, rc.height, 1);
+
                 // Reset Settings
                 fill_rr(g, if hover == Hit::SetReset { th.btn_hov } else { th.btn }, b.set_reset.x, b.set_reset.y, b.set_reset.width, b.set_reset.height, 5.0 * sc);
                 stroke_rr(g, th.border, 1.0, b.set_reset.x, b.set_reset.y, b.set_reset.width, b.set_reset.height, 5.0 * sc);
@@ -1605,4 +1634,38 @@ pub unsafe fn render_fab(surf: &mut Surface, hwnd: HWND, s: &UiState, d_scale: f
         present(hwnd, surf.dc, scr, sz, sz);
     }
     ReleaseDC(null_mut(), scr);
+}
+
+#[cfg(test)]
+mod arrow_tests {
+    use super::*;
+
+    #[test]
+    fn custom_colors_override_only_the_selected_rank_and_reset_to_active_theme() {
+        let mut s = UiState::default();
+        assert_eq!(s.arrow_palette(true), [0xFFFFFF, 0x242424, 0xABABAB]);
+        s.arrow_colors[1] = Some(0x123456);
+        assert_eq!(s.arrow_palette(true), [0xFFFFFF, 0x123456, 0xABABAB]);
+        s.theme_idx = 1;
+        let theme = crate::theme::get(1);
+        assert_eq!(s.arrow_palette(false)[1], 0x123456);
+        s.arrow_colors = [None; 3];
+        assert_eq!(s.arrow_palette(true), [theme.accent_hi, theme.btn, theme.text_m].map(|c| c & 0xFFFFFF));
+    }
+
+    #[test]
+    fn arrow_controls_do_not_overlap_the_other_settings() {
+        let mut state = UiState::default();
+        state.active_tab = 4;
+        for scale in [0.8, 1., 1.3, 2.] {
+            let b = compute_hits(&state, PANEL_W * scale, scale, panel_height_css(&state) * scale);
+            let mut right = 0.;
+            for rc in b.arrow_colors.iter().chain([&b.reset_colors]) {
+                assert!(rc.x > right && rc.x + rc.width < PANEL_W * scale);
+                assert!(rc.y > b.set_sf_path.y + b.set_sf_path.height);
+                assert!(rc.y + rc.height < b.set_reset.y);
+                right = rc.x + rc.width;
+            }
+        }
+    }
 }
