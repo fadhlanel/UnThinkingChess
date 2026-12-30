@@ -36,7 +36,15 @@ jobs:
         run: |
           if [[ "$ARCH" == x86 ]]; then sudo dpkg --add-architecture i386; fi
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib "libsdl2-dev:$DEB_ARCH" rpm
+          if [[ "$ARCH" == x86 ]]; then
+            # Use the Rust bindings and the i386 runtime to avoid conflicting GLib dev tools.
+            sudo apt-get install -y gcc-multilib libsdl2-2.0-0:i386 rpm
+            sdl=$(dpkg-query -L libsdl2-2.0-0:i386 | grep '/libSDL2-2.0.so.0$')
+            ln -s "$sdl" "$RUNNER_TEMP/libSDL2.so"
+            echo "RUSTFLAGS=-L native=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          else
+            sudo apt-get install -y gcc-multilib libsdl2-dev:amd64 rpm
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
