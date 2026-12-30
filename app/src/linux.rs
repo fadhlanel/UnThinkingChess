@@ -67,7 +67,7 @@ fn analyze() {
         let lines = engine.search(&pos, depth, ms);
         let rows: Vec<_> = lines.iter().map(|l| json!({
             "mv": l.mv.uci(), "eval": chess::format_eval(l.cp, l.mate),
-            "pv": l.pv.iter().map(|m| m.uci()).collect::<Vec<_>>().join(" ")
+            "pv": l.pv.iter().skip(1).take(3).map(|m| m.uci()).collect::<Vec<_>>().join(" ")
         })).collect();
         let status = if !rows.is_empty() { "Live" } else if pos.legal_moves().is_empty() {
             "Game over"
@@ -83,39 +83,62 @@ fn analyze() {
     }
 }
 
-fn glyph(c: char) -> [u8; 7] {
-    match c.to_ascii_uppercase() {
-        'A' => [0x0e,0x11,0x11,0x1f,0x11,0x11,0x11], 'B' => [0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e],
-        'C' => [0x0f,0x10,0x10,0x10,0x10,0x10,0x0f], 'D' => [0x1e,0x11,0x11,0x11,0x11,0x11,0x1e],
-        'E' => [0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f], 'F' => [0x1f,0x10,0x10,0x1e,0x10,0x10,0x10],
-        'G' => [0x0f,0x10,0x10,0x17,0x11,0x11,0x0f], 'H' => [0x11,0x11,0x11,0x1f,0x11,0x11,0x11],
-        'I' => [0x1f,0x04,0x04,0x04,0x04,0x04,0x1f], 'J' => [0x01,0x01,0x01,0x01,0x11,0x11,0x0e],
-        'K' => [0x11,0x12,0x14,0x18,0x14,0x12,0x11], 'L' => [0x10,0x10,0x10,0x10,0x10,0x10,0x1f],
-        'M' => [0x11,0x1b,0x15,0x15,0x11,0x11,0x11], 'N' => [0x11,0x19,0x15,0x13,0x11,0x11,0x11],
-        'O' => [0x0e,0x11,0x11,0x11,0x11,0x11,0x0e], 'P' => [0x1e,0x11,0x11,0x1e,0x10,0x10,0x10],
-        'Q' => [0x0e,0x11,0x11,0x11,0x15,0x12,0x0d], 'R' => [0x1e,0x11,0x11,0x1e,0x14,0x12,0x11],
-        'S' => [0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e], 'T' => [0x1f,0x04,0x04,0x04,0x04,0x04,0x04],
-        'U' => [0x11,0x11,0x11,0x11,0x11,0x11,0x0e], 'V' => [0x11,0x11,0x11,0x11,0x11,0x0a,0x04],
-        'W' => [0x11,0x11,0x11,0x15,0x15,0x1b,0x11], 'X' => [0x11,0x11,0x0a,0x04,0x0a,0x11,0x11],
-        'Y' => [0x11,0x11,0x0a,0x04,0x04,0x04,0x04], 'Z' => [0x1f,0x01,0x02,0x04,0x08,0x10,0x1f],
-        '0' => [0x0e,0x11,0x13,0x15,0x19,0x11,0x0e], '1' => [0x04,0x0c,0x04,0x04,0x04,0x04,0x1f],
-        '2' => [0x0e,0x11,0x01,0x02,0x04,0x08,0x1f], '3' => [0x1e,0x01,0x01,0x0e,0x01,0x01,0x1e],
-        '4' => [0x02,0x06,0x0a,0x12,0x1f,0x02,0x02], '5' => [0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e],
-        '6' => [0x06,0x08,0x10,0x1e,0x11,0x11,0x0e], '7' => [0x1f,0x01,0x02,0x04,0x08,0x08,0x08],
-        '8' => [0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e], '9' => [0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c],
-        '-' => [0,0,0,0x1f,0,0,0], '+' => [0,0x04,0x04,0x1f,0x04,0x04,0],
-        ':' => [0,0x04,0,0,0,0x04,0], '.' => [0,0,0,0,0,0x06,0x06],
-        '/' => [0x01,0x02,0x04,0x08,0x10,0,0], '#' => [0x0a,0x0a,0x1f,0x0a,0x1f,0x0a,0x0a],
-        '?' => [0x0e,0x11,0x01,0x02,0x04,0,0x04], '!' => [0x04,0x04,0x04,0x04,0x04,0,0x04],
-        '(' => [0x02,0x04,0x08,0x08,0x08,0x04,0x02], ')' => [0x08,0x04,0x02,0x02,0x02,0x04,0x08],
-        '\u{2192}' => [0,0x04,0x02,0x1f,0x02,0x04,0],
-        ' ' => [0;7], _ => [0x1f,0x11,0x15,0x11,0x15,0x11,0x1f],
+type Canvas = sdl2::render::Canvas<sdl2::video::Window>;
+use fontdue::Font;
+use sdl2::pixels::PixelFormatEnum;
+use sdl2::render::BlendMode;
+
+const PAPER: Color = Color::RGB(246, 246, 246);
+const INK: Color = Color::RGB(14, 14, 14);
+const MUTED: Color = Color::RGB(175, 175, 175);
+
+fn label(canvas: &mut Canvas, font: &Font, text: &str, size: f32, color: Color,
+         rect: Rect, centered: bool) -> Result<(), String> {
+    if text.is_empty() { return Ok(()); }
+    let w = rect.width() as usize;
+    let h = rect.height() as usize;
+    let mut pixels = vec![0u8; w*h*4];
+    let width: f32 = text.chars().map(|c| font.metrics(c, size).advance_width).sum();
+    let mut pen = if centered { (w as f32 - width).max(0.0) / 2.0 } else { 0.0 };
+    let baseline = (h as f32 * 0.5 + size * 0.35).round() as i32;
+    for ch in text.chars() {
+        if pen >= w as f32 { break; }
+        let (m, coverage) = font.rasterize(ch, size);
+        let x0 = pen.round() as i32 + m.xmin;
+        let y0 = baseline - m.height as i32 - m.ymin;
+        for (i, alpha) in coverage.into_iter().enumerate() {
+            let x = x0 + (i % m.width) as i32;
+            let y = y0 + (i / m.width) as i32;
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { continue; }
+            let offset = (y as usize*w + x as usize)*4;
+            pixels[offset..offset+4].copy_from_slice(&[color.r, color.g, color.b, alpha]);
+        }
+        pen += m.advance_width;
     }
+    let creator = canvas.texture_creator();
+    let mut texture = creator.create_texture_static(PixelFormatEnum::RGBA32, rect.width(), rect.height())
+        .map_err(|e| e.to_string())?;
+    texture.set_blend_mode(BlendMode::Blend);
+    texture.update(None, &pixels, w*4).map_err(|e| e.to_string())?;
+    canvas.copy(&texture, None, rect)
 }
-fn text(canvas: &mut sdl2::render::Canvas<sdl2::video::Window>, value: &str, x: i32, y: i32, scale: i32, color: Color) -> Result<(), String> {
-    canvas.set_draw_color(color);
-    for (n, ch) in value.chars().enumerate() { for (row, bits) in glyph(ch).iter().enumerate() { for col in 0..5 { if bits & (1 << (4-col)) != 0 { canvas.fill_rect(Rect::new(x + n as i32 * 6 * scale + col * scale, y + row as i32 * scale, scale as u32, scale as u32))?; } } } }
-    Ok(())
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action { Level(i32), Display(usize), Close }
+
+fn buttons() -> Vec<(Action, Rect, String)> {
+    let mut buttons = Vec::new();
+    for (i, level) in engine::LEVELS.into_iter().enumerate() {
+        let rect = Rect::new(20+(i%5) as i32*78, 145+(i/5) as i32*39,
+                             if level == 0 {384} else {72}, 33);
+        let name = if level == 0 { "Stockfish".to_owned() } else { level.to_string() };
+        buttons.push((Action::Level(level),rect,name));
+    }
+    for (i, name) in display::LABELS.iter().enumerate() {
+        buttons.push((Action::Display(i),Rect::new(20+i as i32*130,296,124,36),name.to_string()));
+    }
+    buttons.push((Action::Close,Rect::new(370,12,34,30),"×".into()));
+    buttons
 }
 
 pub fn run() -> Result<(), String> {
@@ -124,58 +147,106 @@ pub fn run() -> Result<(), String> {
     std::thread::spawn(analyze);
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    let window = video.window("UnThinkingChess", 460, 170).position_centered()
+    let window = video.window("UnThinkingChess", 424, 378).position_centered()
         .borderless().always_on_top().build().map_err(|e| e.to_string())?;
     let mut canvas = window.into_canvas().present_vsync().build().map_err(|e| e.to_string())?;
+    let regular = Font::from_bytes(display::REGULAR, Default::default()).map_err(|e| e.to_string())?;
+    let bold = Font::from_bytes(display::BOLD, Default::default()).map_err(|e| e.to_string())?;
     let mut events = sdl.event_pump()?;
+    let controls = buttons();
     let mut note = String::new();
-    let engine_button = Rect::new(18, 89, 204, 34);
-    let display_button = Rect::new(234, 89, 208, 34);
+    let mut last = Value::Null;
+    let mut hovered = None;
+    let mut dirty = true;
+    let mut drag = None;
     loop {
         for event in events.poll_iter() {
-            match event {
+            let action = match event {
                 Event::Quit { .. } | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => return Ok(()),
-                Event::MouseButtonDown { x, y, .. } if engine_button.contains_point((x,y)) => {
-                    LEVEL.store(engine::next_level(LEVEL.load(Ordering::Relaxed)), Ordering::Relaxed);
+                Event::Window { .. } => { dirty = true; continue; }
+                Event::MouseButtonUp { .. } => { drag = None; continue; }
+                Event::MouseMotion { x, y, .. } => {
+                    if let Some((dx, dy)) = drag {
+                        let (wx,wy) = canvas.window().position();
+                        use sdl2::video::WindowPos::Positioned;
+                        canvas.window_mut().set_position(Positioned(wx+x-dx),Positioned(wy+y-dy));
+                    }
+                    continue;
                 }
-                Event::MouseButtonDown { x, y, .. } if display_button.contains_point((x,y)) => {
+                Event::MouseButtonDown { x, y, mouse_btn: sdl2::mouse::MouseButton::Left, .. } => {
+                    let Some((action,_,_)) = controls.iter().find(|(_,r,_)| r.contains_point((x,y))) else {
+                        if y < 50 { drag = Some((x,y)); }
+                        continue;
+                    };
+                    *action
+                }
+                _ => continue,
+            };
+            dirty = true;
+            match action {
+                Action::Close => return Ok(()),
+                Action::Level(value) => LEVEL.store(value, Ordering::Relaxed),
+                Action::Display(target) => {
                     note.clear();
-                    match display::cycle(state) {
+                    match display::select(target, state) {
                         Ok(Some(url)) => {
-                            if let Err(e) = video.clipboard().set_clipboard_text(&url) { eprintln!("{e}"); }
-                            else { note = "Link copied".into(); }
-                            println!("{url}");
-                            if std::process::Command::new("xdg-open").arg(url).spawn().is_err() {
-                                note = "Open link from terminal".into();
+                            let copied = video.clipboard().set_clipboard_text(&url).is_ok();
+                            note = if copied { format!("{url}   ·   Copied") } else { url.clone() };
+                            if std::process::Command::new("xdg-open").arg(&url).spawn().is_err() {
+                                note = format!("Open {url}");
                             }
                         }
                         Ok(None) => {}
-                        Err(e) => { display::reset(); note = e; }
+                        Err(error) => note = error,
                     }
                 }
-                _ => {}
             }
         }
+        let cursor = events.mouse_state();
+        let hover = controls.iter().find(|(_,r,_)| r.contains_point((cursor.x(),cursor.y()))).map(|b| b.0);
         let data = snapshot();
-        let field = |key: &str| data[key].as_str().unwrap_or("-");
-        let white = Color::RGB(230,230,230);
-        let green = Color::RGB(149,202,96);
-        canvas.set_draw_color(Color::RGB(36,35,31));
-        canvas.clear();
-        text(&mut canvas, "UNTHINKINGCHESS", 18, 14, 2, green)?;
-        text(&mut canvas, field("status"), 18, 39, 2, white)?;
-        if display::mode() == 0 {
-            text(&mut canvas, &format!("BEST: {}  EVAL: {}",field("best_move"),field("eval")),18,62,2,green)?;
-        } else {
-            text(&mut canvas, "BOARD IN BROWSER", 18,62,2,green)?;
+        if dirty || data != last || hover != hovered {
+            hovered = hover;
+            dirty = false;
+            let field = |key: &str| data[key].as_str().unwrap_or("—");
+            canvas.set_draw_color(INK);
+            canvas.clear();
+            label(&mut canvas,&bold,"UnThinkingChess",22.,PAPER,Rect::new(20,10,260,34),false)?;
+            canvas.set_draw_color(Color::RGB(30,30,30));
+            canvas.fill_rect(Rect::new(20,54,384,50))?;
+            let status = if display::mode() == 0 && data["best_move"].is_string() {
+                format!("{}    ·    {}",field("best_move"),field("eval"))
+            } else { field("status").to_owned() };
+            label(&mut canvas,&bold,&status,16.,PAPER,Rect::new(31,54,235,50),false)?;
+            label(&mut canvas,&regular,field("engine"),15.,MUTED,Rect::new(277,54,125,50),true)?;
+            label(&mut canvas,&bold,"HUMAN ELO",13.,MUTED,Rect::new(20,111,280,31),false)?;
+            label(&mut canvas,&bold,"DISPLAY",13.,MUTED,Rect::new(20,262,280,31),false)?;
+            for (action,rect,title) in &controls {
+                let active = match *action {
+                    Action::Level(value) => value == LEVEL.load(Ordering::Relaxed),
+                    Action::Display(mode) => mode == display::mode(),
+                    Action::Close => false,
+                };
+                let bg = if active { PAPER } else if hover == Some(*action) { Color::RGB(63,63,63) }
+                    else { Color::RGB(35,35,35) };
+                canvas.set_draw_color(bg);
+                canvas.fill_rect(*rect)?;
+                label(&mut canvas,&bold,title,15.,if active { INK } else { PAPER },*rect,true)?;
+            }
+            let hint = if note.is_empty() { "Drag title to move   ·   Esc to close" } else { &note };
+            label(&mut canvas,&regular,hint,14.,MUTED,Rect::new(20,338,384,32),false)?;
+            canvas.present();
+            last = data;
         }
-        canvas.set_draw_color(Color::RGB(67,70,58));
-        canvas.fill_rect(engine_button)?;
-        canvas.fill_rect(display_button)?;
-        text(&mut canvas, field("engine"), 30,99,2,white)?;
-        text(&mut canvas, display::LABELS[display::mode()], 246,99,2,white)?;
-        text(&mut canvas, &format!("ESC CLOSE    {note}"),18,142,1,white)?;
-        canvas.present();
-        std::thread::sleep(Duration::from_millis(16));
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn distinct_selectors() {
+    let controls = buttons();
+    assert_eq!(controls.len(), 15);
+    for (i,(_,rect,_)) in controls.iter().enumerate() {
+        assert!(controls[..i].iter().all(|(_,other,_)| !other.has_intersection(*rect)));
     }
 }

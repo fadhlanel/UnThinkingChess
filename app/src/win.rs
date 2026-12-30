@@ -295,6 +295,9 @@ extern "system" {
     pub fn GdipStartPathFigure(path: *mut c_void) -> i32;
     pub fn GdipSetClipRect(graphics: *mut c_void, x: f32, y: f32, w: f32, h: f32, mode: i32) -> i32;
     pub fn GdipResetClip(graphics: *mut c_void) -> i32;
+    pub fn GdipNewPrivateFontCollection(collection: *mut *mut c_void) -> i32;
+    pub fn GdipPrivateAddMemoryFont(collection: *mut c_void, memory: *const c_void, length: i32) -> i32;
+    pub fn GdipDeletePrivateFontCollection(collection: *mut *mut c_void) -> i32;
     pub fn GdipCreateFontFamilyFromName(name: *const u16, collection: *mut c_void, family: *mut *mut c_void) -> i32;
     pub fn GdipDeleteFontFamily(family: *mut c_void) -> i32;
     pub fn GdipCreateFont(family: *mut c_void, emSize: f32, style: i32, unit: i32, font: *mut *mut c_void) -> i32;

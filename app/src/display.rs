@@ -20,50 +20,115 @@ fn lan_address() -> Result<Ipv4Addr, String> {
     }
 }
 
-pub fn cycle(state: fn() -> String) -> Result<Option<String>, String> {
-    let next = SESSION.load(Ordering::Acquire) + 1;
-    if next % 3 == 0 {
-        SESSION.store(next, Ordering::Release);
+pub const REGULAR: &[u8] = include_bytes!("../../assets/fonts/SpaceGrotesk_400Regular.ttf");
+pub const BOLD: &[u8] = include_bytes!("../../assets/fonts/SpaceGrotesk_700Bold.ttf");
+static URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn reset() {
+    let mut url = URL.lock().unwrap();
+    SESSION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n + 3 - n % 3)).unwrap();
+    *url = None;
+}
+
+pub fn select(target: usize, state: fn() -> String) -> Result<Option<String>, String> {
+    if target == 0 {
+        reset();
         return Ok(None);
     }
-    let ip = if next % 3 == 1 { Ipv4Addr::LOCALHOST } else { lan_address()? };
-    let mut bytes = [0; 16];
+    let mut current = URL.lock().unwrap();
+    if mode() == target { return Ok(current.clone()); }
+    let ip = match target {
+        1 => Ipv4Addr::LOCALHOST,
+        2 => lan_address()?,
+        _ => return Err("Unknown display".into()),
+    };
+    let server = Server::http((ip, 8787)).or_else(|_| Server::http((ip, 0)))
+        .map_err(|e| e.to_string())?;
+    let host = server.server_addr().to_ip().unwrap().to_string();
+    let mut bytes = [0; 20];
     getrandom::getrandom(&mut bytes).map_err(|e| e.to_string())?;
-    let token = format!("{:032x}", u128::from_le_bytes(bytes));
-    let server = Server::http((ip, 0)).map_err(|e| e.to_string())?;
-    let page = format!("/tunnel?token={token}");
-    let api = format!("/tunnel/state?token={token}");
-    let url = format!("http://{}{page}", server.server_addr().to_ip().unwrap());
+    let key = format!("{:032x}", u128::from_le_bytes(bytes[..16].try_into().unwrap()));
+    let pin = format!("{:06}", u32::from_le_bytes(bytes[16..].try_into().unwrap()) % 1_000_000);
+    let url = if target == 2 { format!("http://{host}/#{pin}") } else { format!("http://{host}/") };
+    let share = if target == 2 { qr_svg(&url) } else { String::new() };
+    let html = include_str!("../../tunnel/index.html");
+    let owner_page = html.replace("__KEY__", &key)
+        .replace("__PIN__", if target == 2 { &pin } else { "" })
+        .replace("<!--QR-->", &share);
+    let guest_page = html.replace("__KEY__", "").replace("__PIN__", "");
+    let next = (SESSION.load(Ordering::Acquire) / 3 + 1) * 3 + target;
     SESSION.store(next, Ordering::Release);
+    *current = Some(url.clone());
     std::thread::spawn(move || {
+        let mut limiter = Attempts::default();
         while SESSION.load(Ordering::Acquire) == next {
             let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(150)) else { continue };
             if SESSION.load(Ordering::Acquire) != next { break; }
-            let allowed = req.remote_addr().is_some_and(|a| match a.ip() {
-                std::net::IpAddr::V4(addr) => addr.is_loopback() || addr.is_private(),
-                _ => false,
-            });
-            let response = if !allowed || req.method() != &Method::Get {
-                Response::from_string("Forbidden").with_status_code(403)
-            } else if req.url() == page {
-                Response::from_string(include_str!("../../tunnel/index.html"))
-                    .with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap())
-            } else if req.url() == api {
-                Response::from_string(state())
-                    .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+            let Some(std::net::IpAddr::V4(peer)) = req.remote_addr().map(|a| a.ip()) else { continue };
+            let owner = peer == ip;
+            let allowed = owner || (target == 2 && peer.is_private());
+            let header = |name: &'static str| req.headers().iter()
+                .find(|h| h.field.equiv(name)).map(|h| h.value.as_str());
+            let forbidden = || Response::from_data(b"Forbidden".to_vec()).with_status_code(403);
+            let serve = |data: &[u8], kind: &str| Response::from_data(data.to_vec())
+                .with_header(Header::from_bytes("Content-Type", kind).unwrap());
+            let response = if !allowed || header("Host") != Some(host.as_str()) {
+                forbidden()
             } else {
-                Response::from_string("Forbidden").with_status_code(403)
+                match (req.method(), req.url()) {
+                    (&Method::Get, "/") => {
+                        let page = if owner { &owner_page } else { &guest_page };
+                        serve(page.as_bytes(), "text/html; charset=utf-8")
+                    }
+                    (&Method::Get, "/regular.ttf") => serve(REGULAR, "font/ttf"),
+                    (&Method::Get, "/bold.ttf") => serve(BOLD, "font/ttf"),
+                    (&Method::Get, "/font-license") =>
+                        serve(include_bytes!("../../assets/fonts/OFL.txt"), "text/plain"),
+                    (&Method::Post, "/pair") if target == 2 => {
+                        match limiter.check(header("X-Board-Pin"), &pin) {
+                            200 => serve(key.as_bytes(), "text/plain"),
+                            code => forbidden().with_status_code(code),
+                        }
+                    }
+                    (&Method::Get, "/state") if header("X-Board-Key") == Some(key.as_str()) =>
+                        serve(state().as_bytes(), "application/json"),
+                    _ => forbidden(),
+                }
             };
             let _ = req.respond(response
                 .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                .with_header(Header::from_bytes("X-Frame-Options", "DENY").unwrap())
                 .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap()));
         }
     });
     Ok(Some(url))
 }
 
-pub fn reset() {
-    SESSION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n + 3 - n % 3)).unwrap();
+#[derive(Default)]
+struct Attempts(std::collections::VecDeque<std::time::Instant>);
+
+impl Attempts {
+    fn check(&mut self, attempt: Option<&str>, pin: &str) -> u16 {
+        self.0.retain(|t| t.elapsed() < Duration::from_secs(60));
+        if self.0.len() >= 6 { return 429; }
+        if attempt == Some(pin) { return 200; }
+        self.0.push_back(std::time::Instant::now());
+        403
+    }
+}
+
+fn qr_svg(url: &str) -> String {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    use std::fmt::Write;
+    let Ok(qr) = QrCode::encode_text(url, QrCodeEcc::Medium) else { return String::new() };
+    let size = qr.size() + 8;
+    let mut path = String::new();
+    for y in 0..qr.size() {
+        for x in 0..qr.size() {
+            if qr.get_module(x, y) { let _ = write!(path, "M{} {}h1v1h-1z", x, y); }
+        }
+    }
+    format!(r#"<svg viewBox="-4 -4 {size} {size}" shape-rendering="crispEdges" role="img" aria-label="Scan to join"><path d="{path}"/></svg>"#)
 }
 
 #[cfg(test)]
@@ -73,25 +138,34 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
-    fn local_board_requires_token_and_rejects_control_requests() {
-        let url = cycle(|| r#"{"status":"test"}"#.into()).unwrap().unwrap();
-        let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    fn pairing_is_limited() {
+        let mut attempts = Attempts::default();
+        assert_eq!(attempts.check(Some("012345"), "012345"), 200);
+        for _ in 0..6 { assert_eq!(attempts.check(None, "012345"), 403); }
+        assert_eq!(attempts.check(Some("012345"), "012345"), 429);
+    }
+
+    #[test]
+    fn local_board_requires_key_and_rejects_control_requests() {
+        let url = select(1, || r#"{"status":"test"}"#.into()).unwrap().unwrap();
+        let host = url.strip_prefix("http://").unwrap().trim_end_matches('/');
         assert!(host.starts_with("127.0.0.1:"));
-        let request = |method: &str, target: &str| {
+        let request = |method: &str, target: &str, key: &str| {
             let mut conn = TcpStream::connect(host).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            write!(conn, "{method} /{target} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            write!(conn, "{method} /{target} HTTP/1.1\r\nHost: {host}\r\nX-Board-Key: {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             let mut response = String::new();
             conn.read_to_string(&mut response).unwrap();
             response
         };
-        let api = path.replace("tunnel?", "tunnel/state?");
-        assert!(request("GET", path).contains("UnThinkingChess"));
-        assert!(request("GET", &api).contains(r#"{"status":"test"}"#));
-        for target in ["tunnel", "tunnel/state?token=invalid", "unchess-local/status"] {
-            assert!(request("GET", target).starts_with("HTTP/1.1 403"));
+        let page = request("GET", "", "none");
+        let key = page.split_once("data-key=\"").unwrap().1.split('"').next().unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(request("GET", "state", key).contains(r#"{"status":"test"}"#));
+        for target in ["state", "unchess-local/status"] {
+            assert!(request("GET", target, "invalid").starts_with("HTTP/1.1 403"));
         }
-        assert!(request("POST", &api).starts_with("HTTP/1.1 403"));
+        assert!(request("POST", "state", key).starts_with("HTTP/1.1 403"));
         reset();
         assert_eq!(mode(), 0);
     }

@@ -125,25 +125,13 @@ fn search_with_path(kind: EngineKind, path: Option<&str>, pos: &Position, depth:
 }
 
 // Zero selects the external UCI engine.
-pub fn next_level(level: i32) -> i32 {
-    if level >= 2000 { 0 } else { (level / 200 + 1) * 200 }
-}
+pub const LEVELS: [i32; 11] = [200,400,600,800,1000,1200,1400,1600,1800,2000,0];
 
 pub fn limits(level: i32, depth: i32) -> (i32, u64) {
     match level {
         0 => (depth, 450),
         _ => ((level / 200 + 1).min(depth), 60 + level as u64 / 5),
     }
-}
-
-#[test]
-fn level_cycle() {
-    let mut level = 0;
-    for expected in (200..=2000).step_by(200) {
-        level = next_level(level);
-        assert_eq!(level, expected);
-    }
-    assert_eq!(next_level(level), 0);
 }
 
 pub fn label(level: i32) -> String {

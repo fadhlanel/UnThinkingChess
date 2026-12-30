@@ -11,10 +11,12 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Fork Adjustments
 
-- **Engine** — Click the Human button to cycle from Human 200 through Human 2000 in steps of 200, then Stockfish, then Human 200 again. Human levels are approximate search presets. Install Stockfish separately and select its executable in Windows Settings, set the STOCKFISH environment variable, or put stockfish on PATH.
+- **Engine** — Choose a Human preset directly from the 200–2000 grid, or select Stockfish below it. The active choice is highlighted. Human levels are approximate. Install Stockfish separately and select its executable in Windows Settings, set STOCKFISH, or put stockfish on PATH.
 - **Configurable hotkeys**: Rebind the toggle, pause, and panic-hide actions from the settings UI instead of relying only on the upstream defaults.
-- **Linux SDL overlay** — Click the left button for engine selection and the right button for display mode. Escape closes the app.
-- **Display** — On Windows, open Settings → Display. Cycle Overlay → Web Local → Web LAN → Overlay. Web Local listens on loopback. Web LAN uses the private IPv4 address of the default route and a temporary port. The app opens the board and copies its URL. Share the full LAN link only on a trusted network. The link grants read-only access over plain HTTP until the mode changes or the app exits. Keep the game visible in a separate browser window. If LAN setup fails, the app returns to Overlay.
+- **Linux panel** — Drag the title to move the panel. Select an engine and one of the three display modes directly. Escape closes the app.
+- **Display** — Choose Overlay, Web Local or Web LAN in Windows Settings or on the Linux panel. Select an active web mode again to reopen it. Leave the game visible in a separate window. The board uses the bundled Space Grotesk font and vector chess pieces. Select a candidate move to follow its arrow, choose All to compare alternatives, or flip the board.
+
+**Connect a phone** — Choose Web LAN and open Share on the host board. Scan the QR code or type the displayed address and enter the six-digit PIN. The server tries port 8787 first and picks a free port if needed. The copied link includes the PIN. Use only a trusted network because LAN traffic uses plain HTTP. Switching to Overlay or closing the app ends sharing. Web Local is loopback only.
 
 ![Version](https://img.shields.io/badge/version-v2.4.0-81b64c?style=flat-square&labelColor=262421)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-769656?style=flat-square&labelColor=262421)

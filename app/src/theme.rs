@@ -1,5 +1,5 @@
 // Overlay theme presets and custom theme loader.
-// Built-in: Chess, Lichess, Duolingo, Solarized Dark, Solarized Light, Catpuccino.
+// Built-in: Mono, Lichess, Duolingo, Solarized Dark, Solarized Light, Catpuccino.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Theme {
@@ -23,25 +23,25 @@ pub struct Theme {
 }
 
 pub const THEMES: [Theme; 6] = [
-    // Chess.com Dark (default)
+    // Mono (default)
     Theme {
-        name: "Chess",
-        bg: 0xFF24231F,
-        head: 0xFF1C1B18,
-        card: 0xFF2E2D28,
-        border: 0xFF3E3C36,
-        div: 0xFF33312C,
-        btn: 0xFF35332E,
-        btn_hov: 0xFF424039,
-        track: 0xFF3B3933,
-        accent: 0xFF81B64C,
-        accent_hi: 0xFFA3D160,
-        accent_sh: 0xFF4E7837,
-        on_bg: 0xFF2F3E24,
+        name: "Mono",
+        bg: 0xFF101010,
+        head: 0xFF090909,
+        card: 0xFF191919,
+        border: 0xFF383838,
+        div: 0xFF292929,
+        btn: 0xFF242424,
+        btn_hov: 0xFF363636,
+        track: 0xFF424242,
+        accent: 0xFFECECEC,
+        accent_hi: 0xFFFFFFFF,
+        accent_sh: 0xFF888888,
+        on_bg: 0xFF313131,
         text_w: 0xFFFFFFFF,
-        text_p: 0xFFEEEED2,
-        text_s: 0xFFCECCC8,
-        text_m: 0xFF92908C,
+        text_p: 0xFFF6F6F6,
+        text_s: 0xFFDADADA,
+        text_m: 0xFFAAAAAA,
     },
     // Lichess Dark (sampled from lichess.org screenshot)
     Theme {

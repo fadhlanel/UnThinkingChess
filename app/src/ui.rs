@@ -13,34 +13,34 @@ pub const CTRL_H: f32 = 64.0;
 pub const FAB_SZ: f32 = 42.0;
 
 // 100% solid opaque default palette constants (zero transparency, zero cyan)
-const C_CARD: u32 = 0xFF2E2D28;
-const C_BORDER: u32 = 0xFF3E3C36;
-const C_DIV: u32 = 0xFF33312C;
-const C_BTN: u32 = 0xFF35332E;
-const C_BTN_HOV: u32 = 0xFF424039;
-const C_TRACK: u32 = 0xFF3B3933;
+const C_CARD: u32 = 0xFF191919;
+const C_BORDER: u32 = 0xFF383838;
+const C_DIV: u32 = 0xFF292929;
+const C_BTN: u32 = 0xFF242424;
+const C_BTN_HOV: u32 = 0xFF363636;
+const C_TRACK: u32 = 0xFF424242;
 
-const C_GREEN: u32 = 0xFF81B64C;
-const C_GREEN_HI: u32 = 0xFFA3D160;
+const C_ACCENT: u32 = 0xFFECECEC;
+const C_ACCENT_HI: u32 = 0xFFFFFFFF;
 const C_SLATE: u32 = 0xFF989795;
-const C_RED: u32 = 0xFFE0524F;
-const C_ORANGE: u32 = 0xFFE69F45;
-const C_BLUE: u32 = 0xFF5C8BB0;
-const C_YELLOW: u32 = 0xFFF7C631;
-const C_BOOK: u32 = 0xFFA88865;
-const C_TEAL: u32 = 0xFF1BACA6; // Brilliant move badge only
+const C_RED: u32 = 0xFFBDBDBD;
+const C_ORANGE: u32 = 0xFFDADADA;
+const C_BLUE: u32 = 0xFFCBCBCB;
+const C_YELLOW: u32 = 0xFFD3D3D3;
+const C_BOOK: u32 = 0xFFAFAFAF;
+const C_TEAL: u32 = 0xFFFFFFFF; // Brilliant move badge only
 
 const C_TEXT_W: u32 = 0xFFFFFFFF;
-const C_TEXT_P: u32 = 0xFFEEEED2;
-const C_TEXT_S: u32 = 0xFFCECCC8;
-const C_TEXT_M: u32 = 0xFF92908C;
+const C_TEXT_P: u32 = 0xFFF6F6F6;
+const C_TEXT_S: u32 = 0xFFDADADA;
+const C_TEXT_M: u32 = 0xFFAAAAAA;
 
-const C_ON_G_BG: u32 = 0xFF2F3E24;
-const C_ON_G_BD: u32 = 0xFF81B64C;
-const C_ON_O_BG: u32 = 0xFF423220;
-const C_ON_O_BD: u32 = 0xFFE69F45;
-const C_ON_R_BG: u32 = 0xFF422524;
-const C_ON_R_BD: u32 = 0xFFE0524F;
+const C_ON_G_BG: u32 = 0xFF313131;
+const C_ON_G_BD: u32 = 0xFFECECEC;
+const C_ON_O_BG: u32 = 0xFF252525;
+const C_ON_O_BD: u32 = 0xFFDADADA;
+const C_ON_R_BG: u32 = 0xFF2C2C2C;
+const C_ON_R_BD: u32 = 0xFFBDBDBD;
 
 #[derive(Clone, Default)]
 pub struct Arrow {
@@ -56,6 +56,7 @@ pub struct Arrow {
 #[derive(Clone, Default)]
 pub struct Row {
     pub rank: i32,
+    pub uci: String,
     pub mv: String,
     pub eval: String,
     pub pct: String,
@@ -235,7 +236,7 @@ pub enum Hit {
     Pv,
     EvalBar,
     Depth,
-    Human,
+    Level(i32),
     PickerBtn,
     CopyFen,
     PkAuto,
@@ -271,7 +272,7 @@ pub enum Hit {
     SetHotkeyUi,
     SetHotkeyPause,
     SetHotkeyHide,
-    SetDisplay,
+    SetDisplay(usize),
     SetStockfishPath,
     SetReset,
 }
@@ -296,7 +297,7 @@ pub struct HitBoxes {
     pub eval: RectF,
     pub depth: RectF,
     pub fen: RectF,
-    pub human: RectF,
+    pub levels: [RectF; 11],
     pub picker: RectF,
     pub pk_auto: RectF,
     pub pk_gambit: RectF,
@@ -324,7 +325,7 @@ pub struct HitBoxes {
     pub set_hotkey_ui: RectF,
     pub set_hotkey_pause: RectF,
     pub set_hotkey_hide: RectF,
-    pub set_display: RectF,
+    pub set_display: [RectF; 3],
     pub set_sf_path: RectF,
     pub set_reset: RectF,
 }
@@ -371,7 +372,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         }
         h += 10.0;
     }
-    h += 72.0;
+    h += 161.0;
     if !s.note.is_empty() { h += 22.0; }
     h
 }
@@ -408,14 +409,20 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let top_y = body_top + 7.0 * sc;
     let bot_y = top_y + btn_h + 6.0 * sc;
 
-    let foot_h = (if !s.note.is_empty() { 92.0 } else { 70.0 }) * sc;
+    let foot_h = (if !s.note.is_empty() { 181.0 } else { 159.0 }) * sc;
     let foot_y = fh - foot_h;
     let pill_y = foot_y + 8.0 * sc;
     let pill_h = 22.0 * sc;
     let p_gap = 4.0 * sc;
     let pw = (fw - pad * 2.0 - p_gap * 4.0) / 5.0;
     let pill_y2 = pill_y + pill_h + 5.0 * sc;
-    let half_w = (fw - pad * 2.0 - p_gap) / 2.0;
+    let level_w = (fw - 2.0 * pad - 4.0 * p_gap) / 5.0;
+    let levels = std::array::from_fn(|i| RectF {
+        x: pad + (i % 5) as f32 * (level_w + p_gap),
+        y: pill_y2 + (25.0 + (i / 5) as f32 * 29.0) * sc,
+        width: if i == 10 { fw - 2.0 * pad } else { level_w },
+        height: 25.0 * sc,
+    });
 
     let cw = (fw - pad * 2.0 - 8.0 * sc) / 3.0;
     let pk_gambit = RectF { x: pad, y: body_top + 6.0 * sc, width: cw, height: 22.0 * sc };
@@ -482,7 +489,11 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let set_hotkey_ui = RectF { x: fw - pad - 80.0 * sc, y: body_top + 204.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
     let set_hotkey_pause = RectF { x: fw - pad - 80.0 * sc, y: body_top + 240.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
     let set_hotkey_hide = RectF { x: fw - pad - 80.0 * sc, y: body_top + 276.0 * sc, width: 72.0 * sc, height: 20.0 * sc };
-    let set_display = RectF { x: fw - pad - 102.0 * sc, y: body_top + 311.0 * sc, width: 94.0 * sc, height: 22.0 * sc };
+    let display_w = (fw - 2.0 * pad - 65.0 * sc) / 3.0;
+    let set_display = std::array::from_fn(|i| RectF {
+        x: pad + 57.0 * sc + i as f32 * (display_w + p_gap),
+        y: body_top + 308.0 * sc, width: display_w, height: 28.0 * sc,
+    });
     let set_sf_path = RectF { x: fw - pad - 72.0 * sc, y: body_top + 348.0 * sc, width: 64.0 * sc, height: 20.0 * sc };
     let set_reset = RectF { x: pad, y: fh - 34.0 * sc, width: fw - pad * 2.0, height: 24.0 * sc };
 
@@ -497,8 +508,8 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         eval: RectF { x: pad + pw * 1.90 + p_gap * 2.0, y: pill_y, width: pw * 1.05, height: pill_h },
         depth: RectF { x: pad + pw * 2.95 + p_gap * 3.0, y: pill_y, width: pw * 1.05, height: pill_h },
         fen: RectF { x: pad + pw * 4.00 + p_gap * 4.0, y: pill_y, width: pw, height: pill_h },
-        human: RectF { x: pad, y: pill_y2, width: half_w * 0.65, height: pill_h },
-        picker: RectF { x: pad + half_w * 0.65 + p_gap, y: pill_y2, width: (fw - pad * 2.0) - half_w * 0.65 - p_gap, height: pill_h },
+        levels,
+        picker: RectF { x: fw - pad - 179.0 * sc, y: pill_y2, width: 179.0 * sc, height: 20.0 * sc },
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
         mod_filters, mod_add, mod_rows,
         cfg_back, cfg_primary, cfg_minus, cfg_plus, cfg_b1, cfg_b2, cfg_reset, cfg_done,
@@ -630,7 +641,27 @@ unsafe fn fill_circle(g: *mut c_void, col: u32, x: f32, y: f32, w: f32, h: f32) 
     GdipDeleteBrush(br);
 }
 
+thread_local! {
+    static FONTS: std::cell::Cell<*mut c_void> = const { std::cell::Cell::new(null_mut()) };
+}
+
+pub unsafe fn release_fonts() {
+    let mut collection = FONTS.with(|f| f.replace(null_mut()));
+    if !collection.is_null() { GdipDeletePrivateFontCollection(&mut collection); }
+}
+
 unsafe fn open_ui_font_family() -> *mut c_void {
+    let mut collection = FONTS.with(|f| f.get());
+    if collection.is_null() && GdipNewPrivateFontCollection(&mut collection) == 0 {
+        for data in [crate::display::REGULAR, crate::display::BOLD] {
+            GdipPrivateAddMemoryFont(collection, data.as_ptr().cast(), data.len() as i32);
+        }
+        FONTS.with(|f| f.set(collection));
+    }
+    let mut family = null_mut();
+    if !collection.is_null() && GdipCreateFontFamilyFromName(wide("Space Grotesk").as_ptr(), collection, &mut family) == 0 && !family.is_null() {
+        return family;
+    }
     for name in ["Segoe UI Variable Text", "Segoe UI Variable Display", "Inter", "Segoe UI"] {
         let wn = wide(name);
         let mut fam = null_mut();
@@ -643,10 +674,15 @@ unsafe fn open_ui_font_family() -> *mut c_void {
 
 unsafe fn text(g: *mut c_void, s: &str, size: f32, bold: bool, col: u32, x: f32, y: f32, w: f32, h: f32, align: i32) {
     if s.is_empty() || w <= 1.0 || h <= 1.0 { return; }
-    let fam = open_ui_font_family();
+    let mut fam = null_mut();
+    if s.contains(['▾', '✓', '★']) {
+        GdipCreateFontFamilyFromName(wide("Segoe UI Symbol").as_ptr(), null_mut(), &mut fam);
+    }
+    let symbol = !fam.is_null();
+    if !symbol { fam = open_ui_font_family(); }
     if fam.is_null() { return; }
     let mut font = null_mut();
-    GdipCreateFont(fam, size.max(7.5), if bold { 1 } else { 0 }, 2, &mut font);
+    GdipCreateFont(fam, size.max(7.5), if bold && !symbol { 1 } else { 0 }, 2, &mut font);
     let mut fmt = null_mut();
     GdipCreateStringFormat(0, 0, &mut fmt);
     GdipSetStringFormatAlign(fmt, align);
@@ -720,8 +756,8 @@ unsafe fn draw_unchess_logo(g: *mut c_void, x: f32, y: f32, sz: f32, _active: bo
     });
     if drawn { return; }
     // Fallback if image stream failed to load
-    fill_rr(g, 0xFF2E2D28, x, y, sz, sz, sz * 0.20);
-    stroke_rr(g, 0xFF456B2E, (sz * 0.06).max(1.0), x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, sz * 0.20);
+    fill_rr(g, 0xFF191919, x, y, sz, sz, sz * 0.20);
+    stroke_rr(g, 0xFFDDDDDD, (sz * 0.06).max(1.0), x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, sz * 0.20);
 }
 
 unsafe fn draw_icon_channel(g: *mut c_void, cx: f32, cy: f32, r: f32, col: u32, lw: f32, nightly: bool) {
@@ -1007,6 +1043,7 @@ pub unsafe fn render_panel(
     } else {
         th_base
     };
+    let ink = if th.name == "Mono" { 0xFF101010 } else { C_TEXT_W };
     let pw = (PANEL_W as f64 * ui_scale).round() as i32;
     let ph = (panel_height_css(s) as f64 * ui_scale).round() as i32;
     let d_scale = ui_scale;
@@ -1123,7 +1160,7 @@ pub unsafe fn render_panel(
                 let sh = if s.enabled { th.accent_sh } else { th.div };
                 fill_rr(g, sh, b.hero.x, b.hero.y + lip, b.hero.width, b.hero.height - lip, 7.0 * sc);
                 fill_rr(g, bg, b.hero.x, b.hero.y, b.hero.width, b.hero.height - lip, 7.0 * sc);
-                text(g, if s.enabled { "Active  \u{2014}  Click to Pause" } else { "Paused  \u{2014}  Click to Enable" }, 11.4 * sc * tx_scale, true, if s.enabled { C_TEXT_W } else { th.text_p }, b.hero.x, b.hero.y, b.hero.width, b.hero.height - lip, 1);
+                text(g, if s.enabled { "Active  \u{2014}  Click to Pause" } else { "Paused  \u{2014}  Click to Enable" }, 11.4 * sc * tx_scale, true, if s.enabled { ink } else { th.text_p }, b.hero.x, b.hero.y, b.hero.width, b.hero.height - lip, 1);
 
                 let cy = b.hero.y + b.hero.height + 9.0 * sc;
                 fill_rr(g, th.card, pad, cy, fw - pad * 2.0, 56.0 * sc, 7.0 * sc);
@@ -1150,7 +1187,7 @@ pub unsafe fn render_panel(
                 let dr_sw_y = b.discord_rpc.y + (b.discord_rpc.height - dr_sw_h) / 2.0;
                 fill_rr(g, if s.discord_rpc { th.accent } else { th.track }, dr_sw_x, dr_sw_y, dr_sw_w, dr_sw_h, 8.0 * sc);
                 let dr_kx = if s.discord_rpc { dr_sw_x + dr_sw_w - 14.0 * sc } else { dr_sw_x + 2.0 * sc };
-                fill_circle(g, C_TEXT_W, dr_kx, dr_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
+                fill_circle(g, if s.discord_rpc { ink } else { C_TEXT_W }, dr_kx, dr_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
 
                 // Check For Update button + icon-only channel switch + website icon
                 fill_rr(g, if s.update_busy { th.on_bg } else if hover == Hit::CheckUpdate { th.btn_hov } else { th.btn }, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 6.0 * sc);
@@ -1182,7 +1219,7 @@ pub unsafe fn render_panel(
                 let mc_sw_y = b.move_class.y + (b.move_class.height - mc_sw_h) / 2.0;
                 fill_rr(g, if s.move_class { th.accent } else { th.track }, mc_sw_x, mc_sw_y, mc_sw_w, mc_sw_h, 8.0 * sc);
                 let mc_kx = if s.move_class { mc_sw_x + mc_sw_w - 14.0 * sc } else { mc_sw_x + 2.0 * sc };
-                fill_circle(g, C_TEXT_W, mc_kx, mc_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
+                fill_circle(g, if s.move_class { ink } else { C_TEXT_W }, mc_kx, mc_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
 
                 let sy = b.move_class.y + b.move_class.height + 9.0 * sc;
                 text(g, &format!("{} \u{00B7} {} \u{00B7} {}", s.my_color, s.phase, s.material), 9.8 * sc * tx_scale, false, th.text_s, pad, sy, 195.0 * sc, 16.0 * sc, 0);
@@ -1197,9 +1234,9 @@ pub unsafe fn render_panel(
                 let items = [
                     ("!!", "Brilliant", s.counts.brilliant, C_TEAL),
                     ("!", "Great", s.counts.great, C_BLUE),
-                    ("\u{2605}", "Best", s.counts.best, C_GREEN),
+                    ("\u{2605}", "Best", s.counts.best, C_ACCENT),
                     ("B", "Book", s.counts.book, C_BOOK),
-                    ("\u{2713}", "Good", s.counts.good, 0xFF96AF8B),
+                    ("\u{2713}", "Good", s.counts.good, 0xFFD1D1D1),
                     ("?!", "Inacc.", s.counts.inaccuracy, C_YELLOW),
                     ("?", "Mistake", s.counts.mistake, C_ORANGE),
                     ("??", "Blunder", s.counts.blunder, C_RED),
@@ -1237,7 +1274,7 @@ pub unsafe fn render_panel(
                         fill_rr(g, if hover == Hit::CfgPrimary { C_BTN_HOV } else { C_BTN }, b.cfg_primary.x, b.cfg_primary.y, b.cfg_primary.width, b.cfg_primary.height, 4.0 * sc);
                         stroke_rr(g, C_BORDER, 1.0, b.cfg_primary.x, b.cfg_primary.y, b.cfg_primary.width, b.cfg_primary.height, 4.0 * sc);
                         let p_lbl = if m.cfg_kind == "riv" || m.cfg_kind == "file" { "Browse\u{2026}" } else { &m.cfg_value };
-                        text(g, p_lbl, 9.2 * sc, true, C_GREEN_HI, b.cfg_primary.x, b.cfg_primary.y, b.cfg_primary.width, b.cfg_primary.height, 1);
+                        text(g, p_lbl, 9.2 * sc, true, C_ACCENT_HI, b.cfg_primary.x, b.cfg_primary.y, b.cfg_primary.width, b.cfg_primary.height, 1);
 
                         // Row 2: Numeric Slider (- [bar] +)
                         fill_rr(g, C_CARD, pad, body_top + 76.0 * sc, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
@@ -1248,7 +1285,7 @@ pub unsafe fn render_panel(
                         let bar_w = (b.cfg_plus.x - 5.0 * sc) - bar_x;
                         let frac = ((m.slider_val - m.slider_min) as f32 / (m.slider_max - m.slider_min).max(1) as f32).clamp(0.0, 1.0);
                         fill_rr(g, C_TRACK, bar_x, body_top + 90.0 * sc, bar_w, 4.0 * sc, 2.0 * sc);
-                        fill_rr(g, C_GREEN, bar_x, body_top + 90.0 * sc, bar_w * frac, 4.0 * sc, 2.0 * sc);
+                        fill_rr(g, C_ACCENT, bar_x, body_top + 90.0 * sc, bar_w * frac, 4.0 * sc, 2.0 * sc);
                         fill_rr(g, if hover == Hit::CfgSliderPlus { C_BTN_HOV } else { C_BTN }, b.cfg_plus.x, b.cfg_plus.y, b.cfg_plus.width, b.cfg_plus.height, 4.0 * sc);
                         text(g, "+", 11.0 * sc, true, C_TEXT_P, b.cfg_plus.x, b.cfg_plus.y, b.cfg_plus.width, b.cfg_plus.height, 1);
 
@@ -1259,9 +1296,9 @@ pub unsafe fn render_panel(
                         ] {
                             fill_rr(g, C_CARD, pad, ry, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
                             text(g, lbl, 9.8 * sc, false, C_TEXT_S, pad + 9.0 * sc, ry, 180.0 * sc, 32.0 * sc, 0);
-                            fill_rr(g, if val { C_GREEN } else { C_TRACK }, rc.x, rc.y, rc.width, rc.height, 9.0 * sc);
+                            fill_rr(g, if val { C_ACCENT } else { C_TRACK }, rc.x, rc.y, rc.width, rc.height, 9.0 * sc);
                             let kx = if val { rc.x + rc.width - 15.0 * sc } else { rc.x + 3.0 * sc };
-                            fill_circle(g, C_TEXT_W, kx, rc.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
+                            fill_circle(g, if val { 0xFF101010 } else { C_TEXT_W }, kx, rc.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
                         }
 
                         // Footer: Reset & Done
@@ -1269,8 +1306,8 @@ pub unsafe fn render_panel(
                         stroke_rr(g, C_BORDER, 1.0, b.cfg_reset.x, b.cfg_reset.y, b.cfg_reset.width, b.cfg_reset.height, 5.0 * sc);
                         text(g, "Reset Defaults", 9.8 * sc, true, C_TEXT_S, b.cfg_reset.x, b.cfg_reset.y, b.cfg_reset.width, b.cfg_reset.height, 1);
 
-                        fill_rr(g, if hover == Hit::CfgDone { C_GREEN_HI } else { C_GREEN }, b.cfg_done.x, b.cfg_done.y, b.cfg_done.width, b.cfg_done.height, 5.0 * sc);
-                        text(g, "Save & Done", 9.8 * sc, true, C_TEXT_W, b.cfg_done.x, b.cfg_done.y, b.cfg_done.width, b.cfg_done.height, 1);
+                        fill_rr(g, if hover == Hit::CfgDone { C_ACCENT_HI } else { C_ACCENT }, b.cfg_done.x, b.cfg_done.y, b.cfg_done.width, b.cfg_done.height, 5.0 * sc);
+                        text(g, "Save & Done", 9.8 * sc, true, 0xFF101010, b.cfg_done.x, b.cfg_done.y, b.cfg_done.width, b.cfg_done.height, 1);
                     }
                 } else {
                     let fdefs = [
@@ -1284,7 +1321,7 @@ pub unsafe fn render_panel(
                         let on = s.mod_filter == *fl;
                         fill_rr(g, if on { C_ON_G_BG } else if hover == *h { C_BTN_HOV } else { C_BTN }, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
                         stroke_rr(g, if on { C_ON_G_BD } else { C_BORDER }, 1.0, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
-                        text(g, fl.label(), 9.2 * sc, true, if on { C_GREEN_HI } else { C_TEXT_S }, rc.x, rc.y, rc.width, rc.height, 1);
+                        text(g, fl.label(), 9.2 * sc, true, if on { C_ACCENT_HI } else { C_TEXT_S }, rc.x, rc.y, rc.width, rc.height, 1);
                     }
                     if b.mod_rows.is_empty() {
                         text(g, "No JS mods added yet", 9.6 * sc, false, C_TEXT_M, pad, body_top + 42.0 * sc, fw - pad * 2.0, 26.0 * sc, 1);
@@ -1296,9 +1333,9 @@ pub unsafe fn render_panel(
                         stroke_rr(g, if m.enabled { C_ON_G_BD } else { C_BORDER }, 1.0, pad, my, fw - pad * 2.0, 42.0 * sc, 5.0 * sc);
                         text(g, &m.name, 10.0 * sc, true, if m.enabled { C_TEXT_W } else { C_TEXT_P }, pad + 8.0 * sc, my + 4.0 * sc, tog_r.x - pad - 12.0 * sc, 16.0 * sc, 0);
                         text(g, &m.desc, 8.6 * sc, false, C_TEXT_M, pad + 8.0 * sc, my + 21.0 * sc, tog_r.x - pad - 12.0 * sc, 15.0 * sc, 0);
-                        fill_rr(g, if m.enabled { C_GREEN } else { C_TRACK }, tog_r.x, tog_r.y, tog_r.width, tog_r.height, 9.0 * sc);
+                        fill_rr(g, if m.enabled { C_ACCENT } else { C_TRACK }, tog_r.x, tog_r.y, tog_r.width, tog_r.height, 9.0 * sc);
                         let kx = if m.enabled { tog_r.x + tog_r.width - 15.0 * sc } else { tog_r.x + 3.0 * sc };
-                        fill_circle(g, C_TEXT_W, kx, tog_r.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
+                        fill_circle(g, if m.enabled { 0xFF101010 } else { C_TEXT_W }, kx, tog_r.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
                         fill_rr(g, if hover == Hit::ModConfig(*idx) { C_BTN_HOV } else { C_BTN }, cfg_r.x, cfg_r.y, cfg_r.width, cfg_r.height, 4.0 * sc);
                         draw_icon_gear(g, cfg_r.x + cfg_r.width / 2.0, cfg_r.y + cfg_r.height / 2.0, 5.0 * sc, C_TEXT_S, 1.3 * sc);
                         fill_rr(g, if hover == Hit::ModDelete(*idx) { C_ON_R_BG } else { C_BTN }, del_r.x, del_r.y, del_r.width, del_r.height, 4.0 * sc);
@@ -1308,7 +1345,7 @@ pub unsafe fn render_panel(
                     // Small rounded square button with drawn plus icon (no text)
                     fill_rr(g, if hover == Hit::ModAdd { C_ON_G_BG } else { C_BTN }, b.mod_add.x, b.mod_add.y, b.mod_add.width, b.mod_add.height, 7.0 * sc);
                     stroke_rr(g, if hover == Hit::ModAdd { C_ON_G_BD } else { C_BORDER }, 1.0, b.mod_add.x, b.mod_add.y, b.mod_add.width, b.mod_add.height, 7.0 * sc);
-                    draw_icon_plus(g, b.mod_add.x + b.mod_add.width / 2.0, b.mod_add.y + b.mod_add.height / 2.0, 5.5 * sc, C_GREEN_HI, 1.8 * sc);
+                    draw_icon_plus(g, b.mod_add.x + b.mod_add.width / 2.0, b.mod_add.y + b.mod_add.height / 2.0, 5.5 * sc, C_ACCENT_HI, 1.8 * sc);
                 }
             } else if s.active_tab == 4 {
                 // Settings tab: 2x3 visual theme swatch picker (+ custom loader), Text Size, UI Size, Tabs Only, Reset
@@ -1317,7 +1354,7 @@ pub unsafe fn render_panel(
                 stroke_rr(g, th.border, 1.0, b.set_custom.x, b.set_custom.y, b.set_custom.width, b.set_custom.height, 4.0 * sc);
                 draw_icon_plus(g, b.set_custom.x + b.set_custom.width / 2.0, b.set_custom.y + b.set_custom.height / 2.0, 4.2 * sc, th.accent_hi, 1.45 * sc);
 
-                let short_names = ["Chess", "Lichess", "Duolingo", "Solar Dk", "Solar Lt", "Catpuc."];
+                let short_names = ["Mono", "Lichess", "Duolingo", "Solar Dk", "Solar Lt", "Catpuc."];
                 for i in 0..6 {
                     let rc = b.set_themes[i];
                     let tp = crate::theme::THEMES[i];
@@ -1356,7 +1393,7 @@ pub unsafe fn render_panel(
                 text(g, "Chess Tabs Only", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, body_top + 162.0 * sc, 180.0 * sc, 32.0 * sc, 0);
                 fill_rr(g, if s.supported_tabs_only { th.accent } else { th.track }, b.set_tabs_only.x, b.set_tabs_only.y, b.set_tabs_only.width, b.set_tabs_only.height, 9.0 * sc);
                 let st_kx = if s.supported_tabs_only { b.set_tabs_only.x + b.set_tabs_only.width - 15.0 * sc } else { b.set_tabs_only.x + 3.0 * sc };
-                fill_circle(g, C_TEXT_W, st_kx, b.set_tabs_only.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
+                fill_circle(g, if s.supported_tabs_only { ink } else { C_TEXT_W }, st_kx, b.set_tabs_only.y + 3.0 * sc, 12.0 * sc, 12.0 * sc);
 
                 // Customizable hotkey toggles (click to rebind; Esc cancels)
                 for (idx, code, lbl, rc, hit, row_y) in [
@@ -1380,11 +1417,13 @@ pub unsafe fn render_panel(
                 // Display selector
                 let y0 = body_top + 306.0 * sc;
                 let mode = crate::display::mode();
-                let button = b.set_display;
-                fill_rr(g, th.card, pad, y0, fw - pad * 2.0, 32.0 * sc, 5.0 * sc);
-                text(g, "Display", 9.8 * sc * tx_scale, true, th.text_s, pad + 9.0 * sc, y0, 100.0 * sc, 32.0 * sc, 0);
-                fill_rr(g, if hover == Hit::SetDisplay { th.btn_hov } else { th.btn }, button.x, button.y, button.width, button.height, 4.0 * sc);
-                text(g, crate::display::LABELS[mode], 9.0 * sc * tx_scale, true, th.accent_hi, button.x, button.y, button.width, button.height, 1);
+                text(g, "Display", 10.0 * sc * tx_scale, true, th.text_p, pad, y0, 55.0 * sc, 32.0 * sc, 0);
+                for (i, rc) in b.set_display.iter().enumerate() {
+                    let active = mode == i;
+                    let color = if active { th.accent } else if hover == Hit::SetDisplay(i) { th.btn_hov } else { th.btn };
+                    fill_rr(g, color, rc.x, rc.y, rc.width, rc.height, 5.0 * sc);
+                    text(g, crate::display::LABELS[i], 9.6 * sc * tx_scale, true, if active { ink } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
+                }
 
                 // Stockfish path (only relevant in stockfish mode)
                 let path_y = body_top + 342.0 * sc;
@@ -1417,19 +1456,19 @@ pub unsafe fn render_panel(
                     let on = s.book_cat == cat;
                     fill_rr(g, if on { C_ON_G_BG } else if hover == h { C_BTN_HOV } else { C_BTN }, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
                     stroke_rr(g, if on { C_ON_G_BD } else { C_BORDER }, 1.0, rc.x, rc.y, rc.width, rc.height, 4.0 * sc);
-                    text(g, lbl, 9.5 * sc, true, if on { C_GREEN_HI } else { C_TEXT_S }, rc.x, rc.y, rc.width, rc.height, 1);
+                    text(g, lbl, 9.5 * sc, true, if on { C_ACCENT_HI } else { C_TEXT_S }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 let auto_on = s.book_cat == Category::Auto;
                 fill_rr(g, if auto_on { C_ON_G_BG } else if hover == Hit::PkAuto { C_BTN_HOV } else { C_BTN }, b.pk_auto.x, b.pk_auto.y, b.pk_auto.width, b.pk_auto.height, 4.0 * sc);
                 stroke_rr(g, if auto_on { C_ON_G_BD } else { C_BORDER }, 1.0, b.pk_auto.x, b.pk_auto.y, b.pk_auto.width, b.pk_auto.height, 4.0 * sc);
-                text(g, "Engine Best (No Book Override)", 9.5 * sc, true, if auto_on { C_GREEN_HI } else { C_TEXT_S }, b.pk_auto.x, b.pk_auto.y, b.pk_auto.width, b.pk_auto.height, 1);
+                text(g, "Engine Best (No Book Override)", 9.5 * sc, true, if auto_on { C_ACCENT_HI } else { C_TEXT_S }, b.pk_auto.x, b.pk_auto.y, b.pk_auto.width, b.pk_auto.height, 1);
                 let items = openings::list(s.book_cat);
                 for i in 0..20 {
                     let on = s.book_cat != Category::Auto && s.book_idx == i;
                     let rc = b.pk_items[i];
                     fill_rr(g, if on { C_ON_G_BG } else if hover == Hit::PkItem(i) { C_BTN_HOV } else { C_BTN }, rc.x, rc.y, rc.width, rc.height, 3.0 * sc);
                     stroke_rr(g, if on { C_ON_G_BD } else { C_BORDER }, 1.0, rc.x, rc.y, rc.width, rc.height, 3.0 * sc);
-                    text(g, items[i].name, 8.8 * sc, on, if on { C_GREEN_HI } else { C_TEXT_P }, rc.x + 4.0 * sc, rc.y, rc.width - 8.0 * sc, rc.height, 0);
+                    text(g, items[i].name, 8.8 * sc, on, if on { C_ACCENT_HI } else { C_TEXT_P }, rc.x + 4.0 * sc, rc.y, rc.width - 8.0 * sc, rc.height, 0);
                 }
             } else {
                 for (on, lbl, rc, h, obg, obd, otx) in [
@@ -1448,7 +1487,7 @@ pub unsafe fn render_panel(
                     let sw_y = rc.y + (rc.height - sw_h) / 2.0;
                     fill_rr(g, if on { otx } else { th.track }, sw_x, sw_y, sw_w, sw_h, 6.0 * sc);
                     let kx = if on { sw_x + sw_w - 10.0 * sc } else { sw_x + 2.0 * sc };
-                    fill_circle(g, C_TEXT_W, kx, sw_y + 2.0 * sc, 8.0 * sc, 8.0 * sc);
+                    fill_circle(g, if on { ink } else { C_TEXT_W }, kx, sw_y + 2.0 * sc, 8.0 * sc, 8.0 * sc);
                 }
 
                 let mut y = body_top + ctrl_h + 5.0 * sc;
@@ -1458,9 +1497,9 @@ pub unsafe fn render_panel(
                     let ex = pad;
                     let ew = fw - pad * 2.0;
                     let ey = y + 4.0 * sc;
-                    fill_rr(g, 0xFF191815, ex, ey, ew, bar_h, 3.0 * sc);
+                    fill_rr(g, 0xFF181818, ex, ey, ew, bar_h, 3.0 * sc);
                     let w_pct = (s.eval_white_pct / 100.0).clamp(0.04, 0.96) as f32;
-                    fill_rr(g, 0xFFEEEED2, ex, ey, ew * w_pct, bar_h, 3.0 * sc);
+                    fill_rr(g, 0xFFF6F6F6, ex, ey, ew * w_pct, bar_h, 3.0 * sc);
                     line(g, th.accent, 1.2 * sc, ex + ew * 0.5, ey - 1.0 * sc, ex + ew * 0.5, ey + bar_h + 1.0 * sc);
                     y += bar_h + 9.0 * sc;
                 }
@@ -1483,7 +1522,7 @@ pub unsafe fn render_panel(
                         fill_rr(g, if r.best { th.on_bg } else { th.card }, pad - 2.0 * sc, y + 1.5 * sc, fw - pad * 2.0 + 4.0 * sc, rh - 3.0 * sc, 6.0 * sc);
                         stroke_rr(g, if r.best { th.accent } else { th.border }, if r.best { 1.1 } else { 0.85 }, pad - 2.0 * sc, y + 1.5 * sc, fw - pad * 2.0 + 4.0 * sc, rh - 3.0 * sc, 6.0 * sc);
                         fill_rr(g, if r.best { th.accent } else { th.btn_hov }, pad + 4.0 * sc, y + 6.0 * sc, 17.0 * sc, 16.0 * sc, 4.0 * sc);
-                        text(g, &format!("{}", r.rank), 9.0 * sc, true, if r.best { C_TEXT_W } else { th.text_s }, pad + 4.0 * sc, y + 6.0 * sc, 17.0 * sc, 16.0 * sc, 1);
+                        text(g, &format!("{}", r.rank), 9.0 * sc, true, if r.best { ink } else { th.text_s }, pad + 4.0 * sc, y + 6.0 * sc, 17.0 * sc, 16.0 * sc, 1);
                         text(g, &r.mv, 12.2 * sc * tx_scale, true, if r.best { th.accent_hi } else { th.text_p }, pad + 26.0 * sc, y + 4.0 * sc, 120.0 * sc, 19.0 * sc, 0);
                         text(g, &r.eval, 10.2 * sc, true, th.text_s, fw - pad - 92.0 * sc, y + 4.0 * sc, 50.0 * sc, 19.0 * sc, 2);
                         text(g, &r.pct, 10.2 * sc, true, th.text_p, fw - pad - 39.0 * sc, y + 4.0 * sc, 35.0 * sc, 19.0 * sc, 2);
@@ -1499,7 +1538,14 @@ pub unsafe fn render_panel(
 
                 let fy = b.best.y - 7.0 * sc;
                 line(g, th.div, 1.0, 0.0, fy, fw, fy);
-                let h_lbl = crate::engine::label(s.human_elo);
+                text(g, "Human ELO", 10.0 * sc, true, th.text_s, pad, b.picker.y, 102.0 * sc, b.picker.height, 0);
+                for (rc, level) in b.levels.iter().zip(crate::engine::LEVELS) {
+                    let active = s.human_elo == level;
+                    let label = if level == 0 { "Stockfish".to_owned() } else { level.to_string() };
+                    let color = if active { th.accent } else if hover == Hit::Level(level) { th.btn_hov } else { th.btn };
+                    fill_rr(g, color, rc.x, rc.y, rc.width, rc.height, 5.0 * sc);
+                    text(g, &label, 10.5 * sc * tx_scale, true, if active { ink } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
+                }
                 let d_lbl = format!("D:{}", s.depth);
                 let p_lbl = format!("{} \u{25BE}", openings::label(s.book_cat, s.book_idx));
                 for (on, lbl, rc, h) in [
@@ -1508,7 +1554,6 @@ pub unsafe fn render_panel(
                     (s.show_eval, "Eval", b.eval, Hit::EvalBar),
                     (false, d_lbl.as_str(), b.depth, Hit::Depth),
                     (false, "FEN", b.fen, Hit::CopyFen),
-                    (s.human_elo > 0, h_lbl.as_str(), b.human, Hit::Human),
                     (s.book_cat != Category::Auto, p_lbl.as_str(), b.picker, Hit::PickerBtn),
                 ] {
                     fill_rr(g, if on { th.on_bg } else if hover == h { th.btn_hov } else { th.btn }, rc.x, rc.y, rc.width, rc.height, 5.0 * sc);
@@ -1516,7 +1561,7 @@ pub unsafe fn render_panel(
                     text(g, lbl, 9.2 * sc, true, if on { th.accent_hi } else { th.text_s }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 if !s.note.is_empty() {
-                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, b.human.y + b.human.height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
+                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, b.levels[10].y + b.levels[10].height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
                 }
             }
         }

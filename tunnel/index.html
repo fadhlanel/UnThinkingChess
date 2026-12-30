@@ -2,174 +2,353 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UnThinkingChess</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UnThinkingChess · Board</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #1b1a17; color: #eee9d9; font: 15px/1.45 system-ui, sans-serif; }
-  main { max-width: 560px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-  h1 { font-size: 18px; margin: 0; letter-spacing: .01em; }
-  #conn { font-size: 12px; color: #b9b6aa; }
-  #conn.ok { color: #81b64c; }
-  #conn.bad { color: #e0524f; }
-  #board { width: 100%; aspect-ratio: 1; display: grid; grid-template-columns: repeat(8, 1fr); border-radius: 6px; overflow: hidden; border: 1px solid #3e3c36; }
-  .sq { display: grid; place-items: center; font-size: clamp(18px, 5.5vw, 36px); line-height: 1; user-select: none; }
-  .sq.light { background: #eeeed2; color: #1b1a17; }
-  .sq.dark { background: #769656; color: #1b1a17; }
-  .sq.from { box-shadow: inset 0 0 0 99px rgba(255, 214, 64, .45); }
-  .sq.to { box-shadow: inset 0 0 0 99px rgba(129, 182, 76, .55); }
-  .white-piece { text-shadow: 0 1px 1px #555; }
-  .black-piece { text-shadow: 0 1px 1px #eee; }
-  .panel { background: #24231f; border: 1px solid #3e3c36; border-radius: 6px; padding: 12px; display: grid; gap: 8px; }
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
-  .row span:first-child { color: #92908c; }
-  #best { font-size: 22px; font-weight: 700; color: #81b64c; }
-  .bar { height: 8px; background: #161512; border-radius: 4px; overflow: hidden; }
-  .bar > i { display: block; height: 100%; width: 50%; background: #eee9d9; }
-  ol { margin: 0; padding-left: 18px; font-size: 13px; color: #ceccc8; }
-  ol li { padding: 2px 0; }
-  ol li b { color: #81b64c; }
-  .empty, .error { color: #92908c; font-size: 13px; }
-  .error { color: #e0524f; }
+@font-face{font-family:Space;src:url(/regular.ttf);font-display:swap}
+@font-face{font-family:Space;src:url(/bold.ttf);font-weight:700;font-display:swap}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--edge:#303030;--muted:#aaa;--paper:#f5f5f5}
+body{margin:0;background:#0c0c0c;color:var(--paper);font:16px/1.4 Space,system-ui,sans-serif;min-height:100vh}
+[hidden]{display:none!important}
+h1,h2,p,ol{margin:0}
+button,input{font:inherit;color:inherit}
+button{background:none;border:none;border-radius:8px;padding:9px 13px;cursor:pointer;transition:background .15s}
+button:hover{background:#292929;color:white}
+:focus-visible{outline:2px solid white;outline-offset:3px}
+svg{display:block}
+header,.row,.brand,.tools,.group,button{display:flex;align-items:center;gap:10px}
+header,.row,.tools{justify-content:space-between}
+header,main{width:min(1100px,94vw);margin:auto}
+header{height:78px;border-bottom:1px solid var(--edge)}
+.brand{font-size:21px;letter-spacing:-1px;font-weight:700}
+.logo{background:white;padding:3px;border-radius:9px;width:36px;height:36px}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+#conn{font-size:14px;color:var(--muted);display:flex;align-items:center;gap:9px}
+#conn:before{content:'';height:7px;width:7px;border-radius:50%;border:1px solid #888}
+#conn.live:before{background:white;border-color:white;box-shadow:0 0 0 4px #ffffff16}
+#share,.primary{background:var(--paper);color:#121212;font-size:14px;font-weight:700}
+#share:hover,.primary:hover{background:#dcdcdc}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,33%);align-items:start;gap:clamp(24px,4vw,64px);padding:32px 0 38px}
+.play{width:min(100%,max(440px,100vh - 211px));justify-self:center}
+#board{width:100%;aspect-ratio:1;display:block;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #ffffff20}
+.white{fill:white;stroke:#101010}
+.black{fill:#101010;stroke:#fafafa}
+.coords{font:bold 14px Space,sans-serif}
+.tools{margin-top:16px;font-size:14px;color:#ccc;flex-wrap:wrap}
+.tools button{padding:8px 11px}
+.group{gap:2px}
+.segment{border:1px solid var(--edge);padding:3px;border-radius:10px;background:#151515}
+.segment button{border-radius:6px;padding:5px 12px}
+.segment button[aria-pressed=true]{color:#111;background:var(--paper);font-weight:700}
+aside{padding-top:4px;min-width:0}
+.kicker{font-size:12px;letter-spacing:1.6px;font-weight:700;color:var(--muted);text-transform:uppercase}
+.side{display:inline-block;width:13px;height:13px;border:1px solid #eee;background:#fff;border-radius:4px;margin-right:8px}
+.side.dark{background:#090909}
+#turn{display:flex;align-items:center;font-weight:700}
+#engine{font-size:14px;color:#ddd}
+.summary{border-block:1px solid var(--edge);padding:24px 0;margin:22px 0}
+#move{display:flex;align-items:center;gap:16px;font-size:clamp(44px,5vw,68px);font-weight:bold;letter-spacing:-.06em;line-height:1.35;min-height:1.35em}
+#move .icon{width:.72em;height:.72em;color:#8c8c8c;stroke-width:1.5}
+#status{color:#c5c5c5;font-size:15px;overflow-wrap:anywhere}
+#status:empty{display:none}
+.eval{margin-top:22px;color:#ccc;font-size:14px}
+#score{font-size:18px;color:white}
+.bar{height:8px;background:#393939;margin-top:9px;position:relative;border-radius:2px;overflow:hidden}
+.bar:after{content:'';position:absolute;left:50%;top:0;bottom:0;width:1px;background:#888}
+#meter{background:white;height:100%;width:50%;transition:width .3s}
+ol{list-style:none;padding:0;margin-top:15px;display:grid;gap:9px}
+.line{display:grid;grid-template-columns:28px 1fr auto;width:100%;border:1px solid var(--edge);text-align:left;background:#141414;padding:14px;gap:0 12px}
+.line[aria-pressed=true]{background:#222;border-color:#eee}
+.rank{display:grid;place-items:center;border-radius:6px;width:27px;height:27px;font-size:13px;color:#bbb;background:#2f2f2f;font-weight:700}
+.line[aria-pressed=true] .rank{background:white;color:#111}
+.line strong{font-size:18px;letter-spacing:-.5px}
+.line small{grid-column:2/4;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;margin-top:4px}
+#empty{font-size:15px;color:#aaa}
+#scope{margin-top:24px;font-size:13px;color:#999}
+dialog,#pair{border:1px solid #424242;border-radius:18px;padding:28px;background:#171717;color:white;width:min(384px,92vw);text-align:center}
+dialog::backdrop{background:#000b}
+dialog .row{margin-bottom:18px}
+h2{font-size:22px;letter-spacing:-.7px}
+dialog p,#pair p{color:#bbb;margin:10px 0;font-size:14px}
+#qr svg{width:min(100%,228px);background:white;fill:black;margin:auto;border-radius:8px}
+#address{font-size:18px;font-weight:bold;color:white;user-select:all}
+#pin{letter-spacing:5px;font-size:26px}
+.primary{width:100%;justify-content:center;margin-top:16px;padding:12px}
+#pair{margin:12vh auto}
+input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-radius:8px;letter-spacing:6px;font-size:24px;text-align:center}
+@media(max-width:800px){
+ header,main{width:min(94vw,610px)}
+ header{height:64px}.brand{font-size:17px;gap:7px}.logo{width:30px;height:30px}
+ main{display:flex;flex-direction:column;padding:18px 0;gap:22px}.play,aside{width:100%}
+ .tools{margin-top:12px;font-size:13px}.tools button{padding:6px 8px}
+ .summary{margin:14px 0;padding:16px 0}.eval{margin-top:10px}
+ .line{padding:12px}#scope{margin:18px 0}
+ #share{padding:8px;font-size:13px}#conn{font-size:12px}
+}
+@media(max-width:435px){#share span{display:none}.tools .group>span{display:none}.brand{letter-spacing:-.7px}}
 </style>
 </head>
-<body>
-<main>
-  <header>
-    <h1>UnThinkingChess</h1>
-    <span id="conn">Connecting…</span>
-  </header>
-
-  <p id="scope" style="margin:0;color:#c6c2b8;font-size:13px"></p>
-  <div id="board" role="img" aria-label="Chess board"></div>
-
-  <section class="panel" aria-live="polite">
-    <div class="row"><span>Best move</span><span id="best">…</span></div>
-    <div class="row"><span>Evaluation</span><span id="eval">0.00</span></div>
-    <div class="bar" aria-hidden="true"><i id="evalbar"></i></div>
-    <div class="row"><span>Engine</span><span id="engine">builtin</span></div>
-    <div class="row"><span>Status</span><span id="status">Waiting…</span></div>
+<body data-key="__KEY__" data-pin="__PIN__">
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+<defs>
+  <!-- Shared outlines, with contrasting internal cuts on both sets. -->
+  <path id="base" d="M21 79Q23 73 31 72H69Q77 73 79 79L82 88H18Z"/>
+  <g id="p">
+    <path d="M35 70Q45 52 41 45A16 16 0 1 1 59 45Q55 52 65 70L72 75L76 86H24L28 75Z"/>
+    <path d="M39 47H61M30 74H70"/>
+  </g>
+  <g id="r">
+    <path d="M21 14H34V25H44V14H56V25H66V14H79V36L68 44L70 72H30L32 44L21 36Z"/>
+    <path d="M22 36H78M32 44H68M31 65H69"/><use href="#base"/>
+  </g>
+  <g id="n">
+    <path d="M28 72Q47 63 50 42L32 53L26 61L14 55L17 42L30 26L36 13L45 20L54 11L56 22Q84 29 75 73Z"/>
+    <path d="M60 31Q73 44 66 64M19 48L22 47M36 35L40 33" fill="none" stroke-width="4"/>
+    <use href="#base"/>
+  </g>
+  <g id="b">
+    <circle cx="50" cy="13" r="6"/>
+    <path d="M32 70Q41 62 37 55Q17 40 50 19Q83 40 63 55Q59 62 68 70L73 74H27Z"/>
+    <path d="M37 55H63M39 62H61M60 27L47 41" fill="none"/>
+    <use href="#base"/>
+  </g>
+  <g id="q">
+    <path d="M13 30L32 47L30 21L43 44L50 14L57 44L70 21L68 47L87 30L70 63L68 72H32L30 63Z"/>
+    <circle cx="13" cy="29" r="5"/><circle cx="30" cy="20" r="5"/><circle cx="50" cy="13" r="5"/><circle cx="70" cy="20" r="5"/><circle cx="87" cy="29" r="5"/>
+    <path d="M29 60Q50 54 71 60M31 66Q50 61 69 66"/><use href="#base"/>
+  </g>
+  <g id="k">
+    <path d="M50 8V29M41 16H59" stroke-width="9" stroke-linecap="butt"/>
+    <path d="M50 8V29M41 16H59" stroke="currentColor" stroke-width="4" stroke-linecap="butt"/>
+    <path d="M31 71L28 58C1 31 30 21 40 37Q50 12 60 37C70 21 99 31 72 58L69 71Z"/>
+    <path d="M28 58Q50 50 72 58M30 65Q50 58 70 65M40 37L46 53M60 37L54 53" fill="none"/>
+    <use href="#base"/>
+  </g>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M3 12H21M13 4L21 12L13 20"/></symbol>
+</defs>
+</svg>
+<header>
+  <h1 class="brand"><svg class="logo" viewBox="0 0 100 100"><use href="#n" class="black" stroke-width="3" stroke-linejoin="round"/></svg>UnThinkingChess</h1>
+  <div class="row"><span id="conn" role="status">Connecting</span>
+  <button id="share" hidden aria-label="Share LAN board"><svg class="icon" viewBox="0 0 24 24"><path d="M3 3H9V9H3ZM15 3H21V9H15ZM3 15H9V21H3ZM15 15H18V18H21M15 21H16M21 15H21.1"/></svg><span>Share</span></button></div>
+</header>
+<form id="pair" hidden>
+  <h2>Join board</h2><p>Enter the six digits shown under Share on the host computer.</p>
+  <input id="code" aria-label="Board PIN" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>
+  <button class="primary">Connect</button><p role="alert" id="error"></p>
+</form>
+<main hidden>
+  <section class="play">
+    <svg id="board" viewBox="0 0 800 800" role="img" aria-label="Chessboard">
+      <g id="squares"></g><g id="pieces" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"></g>
+      <g id="arrows" stroke-linejoin="round"></g>
+    </svg>
+    <div class="tools">
+      <button id="flip" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24"><path d="M3 10A9 9 0 0 1 19 6L21 9M21 3V9H15M21 14A9 9 0 0 1 5 18L3 15M3 21V15H9"/></svg>Flip board</button>
+      <div class="group"><span>Arrows</span><div class="group segment" role="group" aria-label="Move arrows">
+        <button data-arrows="off">Off</button><button data-arrows="one" aria-pressed="true">Selected</button><button data-arrows="all">All</button>
+      </div></div>
+    </div>
   </section>
-
-  <section class="panel">
-    <div class="row"><span>Lines</span><span></span></div>
-    <ol id="lines"><li class="empty">No analysis yet.</li></ol>
-  </section>
+  <aside>
+    <div class="row"><span id="turn"><i class="side"></i><span id="player">Waiting</span></span><span id="engine"></span></div>
+    <div class="summary">
+      <h2 class="kicker" id="heading">Best move</h2>
+      <div id="move">—</div><p id="status"></p>
+      <div class="row eval"><span>Evaluation</span><b id="score">—</b></div>
+      <div class="bar"><div id="meter"></div></div>
+    </div>
+    <h2 class="kicker">Candidate moves</h2>
+    <ol id="lines"></ol><p id="empty">Waiting for a position</p>
+    <p id="scope"></p>
+  </aside>
 </main>
+<dialog id="sharing">
+  <div class="row"><h2>Share board</h2><button aria-label="Close" id="close">✕</button></div>
+  <div id="qr"><!--QR--></div>
+  <p>Scan on the same Wi-Fi, or open this address and enter the PIN.</p>
+  <p id="address"></p><strong id="pin"></strong>
+  <button id="copy" class="primary">Copy link with PIN</button>
+  <p>Read-only · Use a trusted network. Switch to Overlay to stop sharing.</p>
+</dialog>
 <script>
-(function () {
-  'use strict';
-  var token = new URLSearchParams(location.search).get('token') || '';
-  var boardEl = document.getElementById('board');
-  var connEl = document.getElementById('conn');
-  var bestEl = document.getElementById('best');
-  var evalEl = document.getElementById('eval');
-  var barEl = document.getElementById('evalbar');
-  var engEl = document.getElementById('engine');
-  var statusEl = document.getElementById('status');
-  var linesEl = document.getElementById('lines');
-  var pieces = { p: '\u265F', n: '\u265E', b: '\u265D', r: '\u265C', q: '\u265B', k: '\u265A' };
-  document.getElementById('scope').textContent = location.hostname === '127.0.0.1'
-    ? 'This device only. Keep your game visible in a separate window.'
-    : 'LAN · Share this page URL only with trusted devices. Keep the game window visible.';
-  var retry = 0;
-
-  function setConn(text, cls) { connEl.textContent = text; connEl.className = cls || ''; }
-
-  function parseFen(fen) {
-    var out = [];
-    if (!fen) return out;
-    var placement = fen.split(' ')[0];
-    var rows = placement.split('/');
-    for (var r = 0; r < rows.length; r++) {
-      var row = rows[r];
-      for (var i = 0; i < row.length; i++) {
-        var ch = row[i];
-        if (ch >= '1' && ch <= '8') {
-          for (var e = 0; e < Number(ch); e++) out.push(null);
-        } else {
-          var white = ch === ch.toUpperCase();
-          var glyph = pieces[ch.toLowerCase()] || '';
-          out.push({ glyph: glyph, white: white });
-        }
-      }
-    }
-    return out;
-  }
-
-  function render(data) {
-    var fen = data.fen || '';
-    var cells = parseFen(fen);
-    var flipped = String(data.my_color || '').toLowerCase().startsWith('b');
-    var fromSq = -1, toSq = -1;
-    var mvMatch = String(data.best_move || '').match(/([a-h][1-8])[^a-h1-8]*([a-h][1-8])/i);
-    if (mvMatch) {
-      var fromStr = mvMatch[1].toLowerCase();
-      var toStr = mvMatch[2].toLowerCase();
-      fromSq = (fromStr.charCodeAt(1) - 49) * 8 + (fromStr.charCodeAt(0) - 97);
-      toSq = (toStr.charCodeAt(1) - 49) * 8 + (toStr.charCodeAt(0) - 97);
-    }
-    boardEl.innerHTML = '';
-    for (var i = 0; i < 64; i++) {
-      var row = Math.floor(i / 8), col = i % 8;
-      var r = flipped ? row : 7 - row;
-      var f = flipped ? 7 - col : col;
-      var sq = r * 8 + f;
-      var light = (f + r) % 2 === 1;
-      var d = document.createElement('div');
-      d.className = 'sq ' + (light ? 'light' : 'dark');
-      if (sq === fromSq) d.classList.add('from');
-      if (sq === toSq) d.classList.add('to');
-      var piece = cells[(7 - r) * 8 + f];
-      if (piece) {
-        d.textContent = piece.glyph;
-        d.classList.add(piece.white ? 'white-piece' : 'black-piece');
-      }
-      boardEl.appendChild(d);
-    }
-    bestEl.textContent = data.best_move || '…';
-    evalEl.textContent = data.eval || '0.00';
-    engEl.textContent = data.engine || 'builtin';
-    statusEl.textContent = data.status || (data.tab_active ? 'Live' : 'Waiting…');
-    var pct = typeof data.eval_pct === 'number' ? data.eval_pct : 50;
-    barEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
-    var lines = data.lines || [];
-    if (!lines.length) {
-      linesEl.innerHTML = '<li class="empty">No analysis yet.</li>';
-    } else {
-      linesEl.innerHTML = '';
-      lines.forEach(function (ln, idx) {
-        var li = document.createElement('li');
-        var b = document.createElement('b');
-        b.textContent = (idx + 1) + '. ' + (ln.mv || '');
-        li.appendChild(b);
-        li.appendChild(document.createTextNode('  ' + (ln.eval || '') + (ln.pv ? '  ' + ln.pv : '')));
-        linesEl.appendChild(li);
-      });
+'use strict';
+const $ = s => document.querySelector(s);
+const {pin, key: ownerKey} = document.body.dataset;
+delete document.body.dataset.key;
+delete document.body.dataset.pin;
+const local = location.hostname === '127.0.0.1';
+const incoming = location.hash.slice(1);
+if (incoming) history.replaceState(null,'','/');
+let key = ownerKey;
+try { key ||= sessionStorage.getItem('boardKey'); } catch {}
+let current = {}, selected = 0, flip = false, arrowMode = 'one', last = '';
+const files = 'abcdefgh';
+const arrowIcon = '<svg class="icon" viewBox="0 0 24 24"><use href="#right"/></svg>';
+const make = (tag, text, cls) => {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+};
+function moveCode(line) {
+  const m = (line?.uci || line?.mv || '').match(/([a-h][1-8])[x→ -]*([a-h][1-8])([qrbn])?/);
+  return m ? [m[1], m[2], m[3]?.toUpperCase() || ''] : null;
+}
+function drawBoard() {
+  const reverse = (current.my_color?.toLowerCase().startsWith('b') || false) !== flip;
+  const placement = (current.fen || '').split(' ')[0].replaceAll('/', '').replace(/[1-8]/g,n=>' '.repeat(+n));
+  let squares='', pieces='', arrows='';
+  const pos = {};
+  for (let i=0; i<64; i++) {
+    const idx=reverse ? 63-i : i;
+    const file=files[idx%8], rank=8-Math.floor(idx/8), sq=file+rank;
+    const x=i%8*100, y=Math.floor(i/8)*100;
+    pos[sq] = [x+50,y+50];
+    const light=(i%8+Math.floor(i/8))%2===0;
+    const ink=light?'#444':'#f5f5f5';
+    squares += `<rect x="${x}" y="${y}" width="100" height="100" fill="${light?'#dedede':'#707070'}"/>`;
+    if(x===0) squares+=`<text x="5" y="${y+16}" class="coords" fill="${ink}">${rank}</text>`;
+    if(y===700) squares+=`<text x="${x+86}" y="795" class="coords" fill="${ink}">${file}</text>`;
+    const ch = placement[idx];
+    if(ch && /^[prnbqk]$/i.test(ch)){
+      const white=ch===ch.toUpperCase();
+      pieces+=`<use href="#${ch.toLowerCase()}" class="${white?'white':'black'}" color="${white?'white':'#101010'}" transform="translate(${x+4} ${y+4}) scale(.92)"/>`;
     }
   }
-
-  function poll() {
-    var url = '/tunnel/state?token=' + encodeURIComponent(token);
-    fetch(url, { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (data) {
-        retry = 0;
-        setConn('Live', 'ok');
-        render(data);
-        setTimeout(poll, 350);
-      })
-      .catch(function (err) {
-        retry = Math.min(retry + 1, 6);
-        setConn('Disconnected (' + err.message + ')', 'bad');
-        setTimeout(poll, 500 * retry);
-      });
+  const lines = current.lines || [];
+  const order = lines.map((_,i)=>i).filter(i=>i!==selected).reverse().concat(selected);
+  if(arrowMode!=='off' && placement.length===64) for (const i of order) {
+    const active=i===selected;
+    if(!active && arrowMode!=='all') continue;
+    const m=moveCode(lines[i]);
+    if(!m || m[0]===m[1]) continue;
+    const [x,y]=pos[m[0]], [tx,ty]=pos[m[1]];
+    const d=Math.hypot(tx-x,ty-y), angle=Math.atan2(ty-y,tx-x)*180/Math.PI;
+    const w=active?8:5, head=active?22:15;
+    arrows+=`<g transform="translate(${x} ${y}) rotate(${angle})" opacity="${active?1:.76}" data-move="${m[0]+m[1]}">
+      <path fill="${active?'#fff':'#111'}" stroke="${active?'#111':'#fff'}" stroke-width="${active?4:3}"
+       d="M22 ${-w} H${d-39} V${-head} L${d-5} 0 L${d-39} ${head} V${w} H22 A${w} ${w} 0 0 1 22 ${-w}Z"/></g>`;
   }
-
-  poll();
-})();
+  $('#squares').innerHTML=squares;
+  $('#pieces').innerHTML=pieces;
+  $('#arrows').innerHTML=arrows;
+  $('#board').setAttribute('aria-label', 'Chessboard, '+(reverse?'black':'white')+' at bottom. '+$('#move').textContent);
+}
+function selectLine(i) {
+  selected=i;
+  const line=current.lines?.[i], code=moveCode(line);
+  $('#heading').textContent=i===0?'Best move':'Selected move';
+  $('#move').replaceChildren();
+  if (code) {
+    $('#move').innerHTML=arrowIcon;
+    $('#move').prepend(code[0]);
+    $('#move').append(code[1]+(code[2]?'='+code[2]:''));
+  } else $('#move').textContent='—';
+  $('#score').textContent=line?.eval||current.eval||'—';
+  $('.bar').hidden=i!==0;
+  document.querySelectorAll('.line').forEach((b,n)=>b.setAttribute('aria-pressed',n===i));
+  drawBoard();
+}
+function render(data) {
+  const lines=data.lines||[];
+  if (!lines.length && data.best_move) lines.push({mv:data.best_move,eval:data.eval});
+  if(current.fen!==data.fen || current.engine!==data.engine) selected=0;
+  const prev=moveCode(current.lines?.[selected])?.join('');
+  const match=selected && prev ? lines.findIndex(l=>moveCode(l)?.join('')===prev) : 0;
+  current={...data,lines};
+  const side=data.fen?.split(' ')[1];
+  $('#player').textContent=side ? (side==='b'?'Black':'White')+' to move':'Waiting';
+  $('.side').classList.toggle('dark',side==='b');
+  $('#engine').textContent=data.engine||'';
+  $('#status').textContent=data.status||'';
+  $('#meter').style.width=Math.max(0,Math.min(100,data.eval_pct??50))+'%';
+  $('#empty').hidden=!!lines.length;
+  $('#empty').textContent=data.fen?'No moves available':'Keep the game visible in a separate window.';
+  const list=$('#lines');
+  list.replaceChildren();
+  lines.forEach((l,i)=>{
+    const b=make('button','','line'), code=moveCode(l);
+    b.append(make('span',i+1,'rank'),make('strong',code?code[0]+' → '+code[1]+(code[2]?'='+code[2]:''):l.mv),make('span',l.eval||''));
+    if(l.pv) b.append(make('small',l.pv));
+    b.onclick=()=>selectLine(i);
+    const item=make('li','');
+    item.append(b); list.append(item);
+  });
+  selectLine(Math.max(0,match));
+}
+$('#flip').onclick=()=>{flip=!flip;$('#flip').setAttribute('aria-pressed',flip); drawBoard()};
+document.querySelectorAll('[data-arrows]').forEach(btn=>btn.onclick=()=>{
+  arrowMode=btn.dataset.arrows;
+  document.querySelectorAll('[data-arrows]').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+  drawBoard();
+});
+$('#share').hidden=!pin;
+$('#address').textContent=location.origin;
+$('#pin').textContent=pin;
+$('#share').onclick=()=>$('#sharing').showModal();
+$('#close').onclick=()=>$('#sharing').close();
+$('#copy').onclick=async()=>{
+  const url=location.origin+'/#'+pin;
+  try {await navigator.clipboard.writeText(url);}
+  catch {
+    const field=make('textarea',''); field.value=url; $('#sharing').append(field); field.select();
+    const ok=document.execCommand('copy'); field.remove();
+    if(!ok){window.prompt('Copy board link',url);return;}
+  }
+  $('#copy').textContent='Copied';
+  setTimeout(()=>$('#copy').textContent='Copy link with PIN',1500);
+};
+$('#scope').textContent=local?'Web Local · This device only':'Web LAN · Same network';
+function connection(text,live=false) {
+  $('#conn').textContent=text;
+  $('#conn').classList.toggle('live',live);
+}
+function askPin(error='') {
+  $('main').hidden=true;
+  $('#pair').hidden=false;
+  $('#error').textContent=error;
+  connection('Enter PIN');
+  $('#code').focus();
+}
+async function pair(code) {
+  $('form button').disabled=true;
+  try {
+    const r=await fetch('/pair',{method:'POST',headers:{'X-Board-Pin':code}});
+    if(!r.ok) return askPin(r.status===429?'Too many attempts. Try again in a minute.':'Check the PIN and try again.');
+    key=await r.text();
+    try {sessionStorage.setItem('boardKey',key)} catch {}
+    poll();
+  } catch {askPin('Cannot reach the board. Check your Wi-Fi.')}
+  finally {$('form button').disabled=false}
+}
+$('#pair').onsubmit=e=>{e.preventDefault();pair($('#code').value)};
+async function poll() {
+  $('#pair').hidden=true;
+  $('main').hidden=false;
+  try {
+    const r=await fetch('/state',{headers:{'X-Board-Key':key},cache:'no-store',signal:AbortSignal.timeout?.(4500)});
+    if(r.status===403) {
+      if(ownerKey) {location.reload(); return}
+      return askPin('Session changed. Enter the new PIN.');
+    }
+    if(!r.ok) throw Error();
+    const data=await r.json(), signature=JSON.stringify(data);
+    connection(data.fen?'Live':'Connected',!!data.fen);
+    if(last!==signature) {render(data);last=signature}
+    setTimeout(poll,400);
+  } catch {
+    connection('Offline');
+    if(last!=='offline') render({status:'Connection lost. Reconnecting…'});
+    last='offline';
+    setTimeout(poll,1800);
+  }
+}
+if (ownerKey) poll();
+else if (/^\d{6}$/.test(incoming)) pair(incoming);
+else if(key) poll();
+else askPin();
 </script>
 </body>
 </html>

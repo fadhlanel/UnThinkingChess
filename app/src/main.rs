@@ -96,9 +96,15 @@ fn tunnel_state() -> String {
         return r#"{"status":"Keep the game visible in a separate window"}"#.into();
     }
     let st = app().lock().unwrap();
-    let best = st.state.rows.first().map(|r| r.mv.as_str()).unwrap_or("");
-    let lines = st.state.rows.iter().map(|r| format!("{{\"mv\":{},\"eval\":{},\"pv\":{}}}", tunnel_json(&r.mv), tunnel_json(&r.eval), tunnel_json(&r.pv))).collect::<Vec<_>>().join(",");
-    format!("{{\"fen\":{},\"best_move\":{},\"eval\":{},\"eval_pct\":{},\"engine\":{},\"status\":{},\"tab_active\":{},\"my_color\":{},\"lines\":[{}]}}", tunnel_json(&st.state.fen), tunnel_json(best), tunnel_json(&st.state.head_eval), st.state.eval_white_pct, tunnel_json(&engine::label(st.state.human_elo)), tunnel_json(&st.state.status), st.tab_active, tunnel_json(&st.state.my_color), lines)
+    let s = &st.state;
+    let lines = s.rows.iter().map(|r| serde_json::json!({
+        "uci": r.uci, "mv": r.mv, "eval": r.eval, "pv": r.pv
+    })).collect::<Vec<_>>();
+    serde_json::json!({
+        "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
+        "eval":s.head_eval, "eval_pct":s.eval_white_pct, "engine":engine::label(s.human_elo),
+        "status":s.status, "tab_active":st.tab_active, "my_color":s.my_color, "lines":lines
+    }).to_string()
 }
 
 #[derive(Clone, Copy)]
@@ -863,7 +869,7 @@ fn engine_loop() {
             else { format!("Black +{}", -mat_diff) };
         let phase_lbl = if cnt >= 26 && np >= 10 { "Opening" } else if np <= 4 { "Endgame" } else { "Middlegame" };
 
-        let cols = if my_turn { [0x81B64Cu32, 0x5B9BD5, 0x989795] } else { [0xE0524Fu32, 0xE69F45, 0x989795] };
+        let cols = if my_turn { [0xFFFFFFu32, 0x242424, 0xABABAB] } else { [0x141414u32, 0xDDDDDD, 0x777777] };
         let look = [(0.115, 1.0, 0.14, 0.26), (0.078, 0.92, 0.12, 0.24), (0.062, 0.85, 0.10, 0.22)];
         let max_show = if best_only { 1 } else { 3 };
         let mut arrows = Vec::new();
@@ -890,6 +896,7 @@ fn engine_loop() {
         let rows: Vec<Row> = if active_turn {
             lines.iter().take(max_show).map(|l| Row {
                 rank: l.rank,
+                uci: l.mv.uci(),
                 mv: chess::describe_move(&pos, l.mv),
                 eval: chess::format_eval(l.cp, l.mate),
                 pct: format!("{}%", l.win.round() as i32),
@@ -990,7 +997,9 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.set_hotkey_ui, fx, fy) { return Hit::SetHotkeyUi; }
         if ui::in_rect(&b.set_hotkey_pause, fx, fy) { return Hit::SetHotkeyPause; }
         if ui::in_rect(&b.set_hotkey_hide, fx, fy) { return Hit::SetHotkeyHide; }
-        if ui::in_rect(&b.set_display, fx, fy) { return Hit::SetDisplay; }
+        for (i, rect) in b.set_display.iter().enumerate() {
+            if ui::in_rect(rect, fx, fy) { return Hit::SetDisplay(i); }
+        }
         if ui::in_rect(&b.set_sf_path, fx, fy) { return Hit::SetStockfishPath; }
         if ui::in_rect(&b.set_reset, fx, fy) { return Hit::SetReset; }
     } else if s_snap.active_tab == 3 {
@@ -1030,7 +1039,9 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.pv, fx, fy) { return Hit::Pv; }
         if ui::in_rect(&b.eval, fx, fy) { return Hit::EvalBar; }
         if ui::in_rect(&b.depth, fx, fy) { return Hit::Depth; }
-        if ui::in_rect(&b.human, fx, fy) { return Hit::Human; }
+        for (rect, level) in b.levels.iter().zip(engine::LEVELS) {
+            if ui::in_rect(rect, fx, fy) { return Hit::Level(level); }
+        }
         if ui::in_rect(&b.picker, fx, fy) { return Hit::PickerBtn; }
         if ui::in_rect(&b.fen, fx, fy) { return Hit::CopyFen; }
     }
@@ -1097,8 +1108,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 open_url("https://github.com/fadhlanel/UnThinkingChess");
                 return 0;
             }
-            if t == Hit::SetDisplay {
-                match display::cycle(tunnel_state) {
+            if let Hit::SetDisplay(mode) = t {
+                match display::select(mode, tunnel_state) {
                     Ok(Some(url)) => {
                         app().lock().unwrap().state.visible = false;
                         copy_clipboard(&url);
@@ -1106,8 +1117,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        display::reset();
-                        MessageBoxW(hwnd, wide(&format!("Web unavailable. Returned to Overlay. {error}")).as_ptr(), wide("UnThinkingChess").as_ptr(), 0);
+                        MessageBoxW(hwnd, wide(&format!("Web unavailable. {error}")).as_ptr(), wide("UnThinkingChess").as_ptr(), 0);
                     }
                 }
                 wake_engine();
@@ -1207,7 +1217,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::SetHotkeyUi => { st.state.bind_pending = if st.state.bind_pending == 0 { usize::MAX } else { 0 }; }
                     Hit::SetHotkeyPause => { st.state.bind_pending = if st.state.bind_pending == 1 { usize::MAX } else { 1 }; }
                     Hit::SetHotkeyHide => { st.state.bind_pending = if st.state.bind_pending == 2 { usize::MAX } else { 2 }; }
-                    Hit::SetDisplay => unreachable!(),
+                    Hit::SetDisplay(_) => unreachable!(),
                     Hit::SetReset => {
                         st.state.theme_idx = 0;
                         st.state.custom_theme_path.clear();
@@ -1256,8 +1266,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::Pv => st.state.show_pv = !st.state.show_pv,
                     Hit::EvalBar => st.state.show_eval = !st.state.show_eval,
                     Hit::Depth => st.state.depth = match st.state.depth { 6 => 7, 7 => 8, 8 => 9, _ => 6 },
-                    Hit::Human => {
-                        st.state.human_elo = engine::next_level(st.state.human_elo);
+                    Hit::Level(level) => {
+                        st.state.human_elo = level;
                         st.state.engine_mode = if st.state.human_elo == 0 { "stockfish" } else { "builtin" }.into();
                         st.state.rows.clear();
                         st.state.arrows.clear();
@@ -1656,6 +1666,7 @@ pub fn run() {
         }
         SURFS.with(|c| { let mut s = c.borrow_mut(); s.0.release(); s.1.release(); s.2.release(); });
         ui::release_logo();
+        ui::release_fonts();
         GdiplusShutdown(gp_tok);
         if !mtx.is_null() { CloseHandle(mtx); }
     }
