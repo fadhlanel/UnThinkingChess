@@ -1,9 +1,9 @@
 // Pure-Rust delta byte-patch updater using Windows WinHTTP (native TLS 1.2/1.3).
 // Compares 4 KB block SHA-256 hashes against the latest GitHub release and
-// downloads ONLY the changed byte ranges via HTTP Range requests.
+// uses HTTP Range when practical, verifying the final executable before installation.
 
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::null_mut;
 
 use crate::win::wide;
@@ -34,17 +34,18 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BLOCK_SIZE: usize = 4096;
 const REPO_HOST: &str = "api.github.com";
 
-fn parse_semver(s: &str) -> (u32, u32, u32) {
-    let clean = s.trim().trim_start_matches('v').split('-').next().unwrap_or("0.0.0");
-    let mut parts = clean.split('.');
-    let maj = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let min = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let pat = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    (maj, min, pat)
-}
-
-fn is_newer(remote: &str, local: &str) -> bool {
-    parse_semver(remote) > parse_semver(local)
+fn version(s: &str) -> Result<[u32; 3], String> {
+    let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
+    let mut result = [0; 3];
+    for n in &mut result {
+        let p = parts.next().unwrap_or("");
+        if !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid release version".into());
+        }
+        *n = p.parse().map_err(|_| "Invalid release version")?;
+    }
+    if parts.next().is_some() { return Err("Invalid release version".into()); }
+    Ok(result)
 }
 
 /* ---------- minimal SHA-256 (FIPS 180-4) ---------- */
@@ -186,7 +187,7 @@ pub fn parse_blocks_manifest(text: &str) -> Option<BlockManifest> {
         }
     }
     let full_hash = full_hash?;
-    if total_size == 0 || block_size == 0 {
+    if total_size == 0 || total_size > 128 * 1024 * 1024 || block_size != BLOCK_SIZE {
         return None;
     }
     let mut blocks = Vec::new();
@@ -207,6 +208,7 @@ pub fn parse_blocks_manifest(text: &str) -> Option<BlockManifest> {
 #[link(name = "winhttp")]
 extern "system" {
     fn WinHttpOpen(agent: *const u16, access_type: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> *mut c_void;
+    fn WinHttpSetTimeouts(session: *mut c_void, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
     fn WinHttpConnect(session: *mut c_void, host: *const u16, port: u16, reserved: u32) -> *mut c_void;
     fn WinHttpOpenRequest(
         conn: *mut c_void, verb: *const u16, obj: *const u16, ver: *const u16,
@@ -248,6 +250,7 @@ fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), 
     unsafe {
         let sess = WinHttpOpen(wide("UnThinkingChess-Updater/2.3").as_ptr(), 0, null_mut(), null_mut(), 0);
         if sess.is_null() { return Err("WinHttpOpen failed".into()); }
+        WinHttpSetTimeouts(sess, 10000, 10000, 15000, 30000);
         let conn = WinHttpConnect(sess, wide(&host).as_ptr(), port, 0);
         if conn.is_null() {
             WinHttpCloseHandle(sess);
@@ -269,6 +272,7 @@ fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), 
         }
 
         let mut hdrs = String::from("Accept: application/vnd.github+json\r\nUser-Agent: UnThinkingChess-Updater/2.3\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+        if host != REPO_HOST { hdrs.clear(); }
         if let Some((start, end)) = range {
             hdrs.push_str(&format!("Range: bytes={start}-{end}\r\n"));
         }
@@ -293,14 +297,18 @@ fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), 
         );
 
         let mut out = Vec::new();
+        let mut failed = false;
         loop {
             let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(req, &mut avail) == 0 || avail == 0 {
+            if WinHttpQueryDataAvailable(req, &mut avail) == 0 || avail as usize > 128 * 1024 * 1024 - out.len() {
+                failed = true;
                 break;
             }
+            if avail == 0 { break; }
             let mut buf = vec![0u8; avail as usize];
             let mut got: u32 = 0;
             if WinHttpReadData(req, buf.as_mut_ptr() as *mut c_void, avail, &mut got) == 0 || got == 0 {
+                failed = true;
                 break;
             }
             out.extend_from_slice(&buf[..got as usize]);
@@ -309,106 +317,112 @@ fn http_get(url: &str, range: Option<(usize, usize)>) -> Result<(u32, Vec<u8>), 
         WinHttpCloseHandle(req);
         WinHttpCloseHandle(conn);
         WinHttpCloseHandle(sess);
+        if failed { return Err("Incomplete download".into()); }
         Ok((status, out))
     }
 }
 
-/* ---------- GitHub release JSON extraction ---------- */
-
-fn find_asset_url(json: &str, asset_name: &str) -> Option<String> {
-    let needle = format!("\"name\":\"{asset_name}\"");
-    let needle_sp = format!("\"name\": \"{asset_name}\"");
-    let start = json.find(&needle).or_else(|| json.find(&needle_sp))?;
-    let tail = &json[start..];
-    let key = "\"browser_download_url\"";
-    let ki = tail.find(key)? + key.len();
-    let rest = tail[ki..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+// Keep the exact version and digest the user was offered until they click Update.
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub version: String,
+    exe_url: String,
+    blocks_url: String,
+    digest: Option<[u8; 32]>,
 }
 
-fn find_tag(json: &str) -> Option<String> {
-    let key = "\"tag_name\"";
-    let ki = json.find(key)? + key.len();
-    let rest = json[ki..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+#[derive(Clone, Debug)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Available(Release),
+    Installing,
+    Installed,
 }
 
-/* ---------- Delta update flow ---------- */
-
-pub enum UpdateResult {
-    UpToDate(String),
-    Patched { version: String, changed_bytes: usize, total_bytes: usize },
-    Failed(String),
-}
-
-pub fn check_and_apply_delta(channel: UpdateChannel) -> UpdateResult {
-    let paths: [&str; 2] = match channel {
-        UpdateChannel::Nightly => [UpdateChannel::Nightly.path(), UpdateChannel::Releases.path()],
-        UpdateChannel::Releases => [UpdateChannel::Releases.path(), UpdateChannel::Nightly.path()],
-    };
-    let mut last_err = String::from("no release found");
-    let mut body = Vec::new();
-    let mut ok = false;
-    for path in paths {
-        let api_url = format!("https://{REPO_HOST}{path}");
-        match http_get(&api_url, None) {
-            Ok((200, b)) => { body = b; ok = true; break; }
-            Ok((st, _)) => { last_err = format!("GitHub HTTP {st}"); }
-            Err(e) => { last_err = e; }
+impl UpdateState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "Check Update",
+            Self::Checking => "Checking…",
+            Self::Available(_) => "Update",
+            Self::Installing => "Updating…",
+            Self::Installed => "Restart required",
         }
     }
-    if !ok {
-        return UpdateResult::Failed(last_err);
-    }
-    let json = String::from_utf8_lossy(&body);
-    let remote_tag = find_tag(&json).unwrap_or_default();
-    let remote_ver = remote_tag.trim_start_matches('v').to_string();
 
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Installing | Self::Installed)
+    }
+}
+
+fn manifest(url: &str) -> Result<BlockManifest, String> {
+    let (status, data) = http_get(url, None)?;
+    if status != 200 { return Err(format!("Manifest HTTP {status}")); }
+    parse_blocks_manifest(&String::from_utf8_lossy(&data)).ok_or("Invalid manifest".into())
+}
+
+fn release_from_json(json: &serde_json::Value, channel: UpdateChannel, local: &str)
+    -> Result<Option<Release>, String>
+{
+    let tag = json["tag_name"].as_str().ok_or("Missing release tag")?;
+    let nightly = channel == UpdateChannel::Nightly;
+    if nightly {
+        if tag != "nightly" { return Err("Invalid nightly tag".into()); }
+    } else if version(tag)? <= version(local)? {
+        return Ok(None);
+    }
     let arch = if cfg!(target_arch = "x86") { "x86" } else { "x86_64" };
-    let base = format!("UnThinkingChess-windows-{arch}");
-    let Some(blocks_url) = find_asset_url(&json, &format!("{base}.blocks")) else {
-        let cur_ver = CURRENT_VERSION;
-        if remote_ver.is_empty() || !is_newer(&remote_ver, cur_ver) {
-            return UpdateResult::UpToDate(cur_ver.to_string());
+    let asset = |ext: &str| -> Result<_, String> {
+        let name = format!("UnThinkingChess-windows-{arch}.{ext}");
+        let item = json["assets"].as_array().and_then(|items|
+            items.iter().find(|a| a["name"] == name)
+        ).ok_or_else(|| format!("Missing .{ext} asset"))?;
+        let url = format!("https://github.com/fadhlanel/UnThinkingChess/releases/download/{tag}/{name}");
+        if item["browser_download_url"] != url { return Err("Invalid release URL".into()); }
+        if item["state"] != "uploaded" || item["size"].as_u64().unwrap_or(0) == 0 {
+            return Err("Release still uploading".into());
         }
-        return UpdateResult::Failed(format!("v{remote_ver} found (no delta manifest)"));
+        Ok((url, item))
     };
-    let asset = format!("{base}.exe");
-    let Some(exe_url) = find_asset_url(&json, &asset) else {
-        return UpdateResult::Failed(format!("release missing {asset}"));
+    let (exe_url, exe) = asset("exe")?;
+    let (blocks_url, _) = asset("blocks")?;
+    let digest = exe["digest"].as_str().map(|s|
+        s.strip_prefix("sha256:").and_then(hex_decode).ok_or("Invalid release digest")
+    ).transpose()?;
+    let remote = if nightly {
+        manifest(&blocks_url)?.version
+    } else {
+        tag.trim_start_matches('v').to_owned()
     };
+    if version(&remote)? <= version(local)? { return Ok(None); }
+    Ok(Some(Release { version: remote, exe_url, blocks_url, digest }))
+}
 
-    let (bst, bbody) = match http_get(&blocks_url, None) {
-        Ok(r) => r,
-        Err(e) => return UpdateResult::Failed(e),
-    };
-    if bst != 200 {
-        return UpdateResult::Failed(format!("blocks HTTP {bst}"));
+pub fn check(channel: UpdateChannel) -> Result<Option<Release>, String> {
+    let (status, body) = http_get(&format!("https://{REPO_HOST}{}", channel.path()), None)?;
+    if status != 200 { return Err(format!("GitHub HTTP {status}")); }
+    let json = serde_json::from_slice(&body).map_err(|_| "Invalid release response")?;
+    release_from_json(&json, channel, CURRENT_VERSION)
+}
+
+pub fn install(release: &Release) -> Result<std::path::PathBuf, String> {
+    let manifest = manifest(&release.blocks_url)?;
+    if manifest.version != release.version || version(&manifest.version)? <= version(CURRENT_VERSION)?
+        || release.digest.is_some_and(|hash| hash != manifest.full_hash)
+    {
+        return Err("Release changed. Check again.".into());
     }
-    let Some(manifest) = parse_blocks_manifest(&String::from_utf8_lossy(&bbody)) else {
-        return UpdateResult::Failed("invalid delta manifest".into());
-    };
+    let exe_path = std::env::current_exe().map_err(|_| "Cannot locate application")?;
+    let local_bytes = std::fs::read(&exe_path).map_err(|_| "Cannot read application")?;
+    let new_buf = assemble(&local_bytes, &manifest, |range| http_get(&release.exe_url, range))?;
+    replace_exe(&exe_path, &new_buf)?;
+    Ok(exe_path)
+}
 
-    // Never downgrade a newer or equal local build with an older GitHub release
-    if !is_newer(&manifest.version, CURRENT_VERSION) {
-        return UpdateResult::UpToDate(CURRENT_VERSION.to_string());
-    }
-
-    let Ok(exe_path) = std::env::current_exe() else {
-        return UpdateResult::Failed("cannot resolve exe path".into());
-    };
-    let local_bytes = match std::fs::read(&exe_path) {
-        Ok(d) => d,
-        Err(e) => return UpdateResult::Failed(format!("read local exe: {e}")),
-    };
-
-    // Fast path: full SHA-256 already matches
-    if sha256(&local_bytes) == manifest.full_hash {
-        return UpdateResult::UpToDate(manifest.version);
-    }
-
+fn assemble(local_bytes: &[u8], manifest: &BlockManifest,
+    mut fetch: impl FnMut(Option<(usize, usize)>) -> Result<(u32, Vec<u8>), String>
+) -> Result<Vec<u8>, String> {
     // Identify ONLY changed 4 KB blocks
     let bs = manifest.block_size;
     let mut new_buf = vec![0u8; manifest.total_size];
@@ -432,53 +446,187 @@ pub fn check_and_apply_delta(channel: UpdateChannel) -> UpdateResult {
         }
     }
 
-    // Download ONLY the changed byte ranges
-    let mut changed_bytes = 0usize;
-    for (s, e) in changed_ranges {
-        let expected_len = e - s + 1;
-        let (st, chunk) = match http_get(&exe_url, Some((s, e))) {
-            Ok(r) => r,
-            Err(err) => return UpdateResult::Failed(format!("delta fetch: {err}")),
-        };
-        if (st != 206 && st != 200) || chunk.len() < expected_len {
-            return UpdateResult::Failed(format!("range HTTP {st}"));
+    // One full download is cheaper than dozens of separate HTTPS connections.
+    if changed_ranges.len() > 8 {
+        let (status, bytes) = fetch(None)?;
+        if status != 200 { return Err(format!("Download HTTP {status}")); }
+        new_buf = bytes;
+    } else {
+        for (start, end) in changed_ranges {
+            match fetch(Some((start, end)))? {
+                (206, chunk) if chunk.len() == end - start + 1 => {
+                    new_buf[start..=end].copy_from_slice(&chunk);
+                }
+                (200, bytes) => {
+                    new_buf = bytes;
+                    break;
+                }
+                (status, _) => return Err(format!("Download failed (HTTP {status})")),
+            }
         }
-        let slice = if st == 200 { &chunk[s..=e] } else { &chunk[..expected_len] };
-        new_buf[s..=e].copy_from_slice(slice);
-        changed_bytes += expected_len;
     }
+    if new_buf.len() != manifest.total_size || sha256(&new_buf) != manifest.full_hash {
+        return Err("Update verification failed".into());
+    }
+    Ok(new_buf)
+}
 
-    // Verify assembled binary integrity
-    if sha256(&new_buf) != manifest.full_hash {
-        return UpdateResult::Failed("patched hash mismatch".into());
-    }
+fn replace_exe(exe_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let new_path = exe_path.with_extension(format!("exe.{}.new", std::process::id()));
+    let old_path = exe_path.with_extension("exe.old");
+    let mut file = std::fs::File::create_new(&new_path).map_err(|_| "Cannot write to app folder")?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.map_err(|_| "Cannot save update")
+        .and_then(|_| std::fs::rename(exe_path, &old_path).map_err(|_| "Cannot replace running app"))
+        .and_then(|_| {
+            if std::fs::rename(&new_path, exe_path).is_err() {
+                std::fs::rename(&old_path, exe_path).map_err(|_| "Restore the .exe.old backup")?;
+                return Err("Update rolled back");
+            }
+            Ok(())
+        });
+    if result.is_err() { let _ = std::fs::remove_file(new_path); }
+    result.map_err(String::from)
+}
 
-    // Atomic Windows exe swap (rename running exe -> .old, move .new -> exe)
-    let new_path: PathBuf = exe_path.with_extension("exe.new");
-    let old_path: PathBuf = exe_path.with_extension("exe.old");
-    if let Err(e) = std::fs::write(&new_path, &new_buf) {
-        return UpdateResult::Failed(format!("write patch: {e}"));
-    }
-    let _ = std::fs::remove_file(&old_path);
-    if let Err(e) = std::fs::rename(&exe_path, &old_path) {
-        let _ = std::fs::remove_file(&new_path);
-        return UpdateResult::Failed(format!("swap old: {e}"));
-    }
-    if let Err(e) = std::fs::rename(&new_path, &exe_path) {
-        let _ = std::fs::rename(&old_path, &exe_path);
-        return UpdateResult::Failed(format!("swap new: {e}"));
-    }
+// The new EXE carries its own extensions. Only replace files which still match
+// the previous build so a custom or unrelated extension is never overwritten.
+const EXTENSIONS: [(&str, &[u8]); 6] = [
+    ("ext/background.js", include_bytes!("../../ext/background.js")),
+    ("ext/content.js", include_bytes!("../../ext/content.js")),
+    ("ext/manifest.json", include_bytes!("../../ext/manifest.json")),
+    ("ext-ff/background.js", include_bytes!("../../ext-ff/background.js")),
+    ("ext-ff/content.js", include_bytes!("../../ext-ff/content.js")),
+    ("ext-ff/manifest.json", include_bytes!("../../ext-ff/manifest.json")),
+];
 
-    UpdateResult::Patched {
-        version: manifest.version,
-        changed_bytes,
-        total_bytes: manifest.total_size,
+pub fn extension_hashes() -> Vec<String> {
+    EXTENSIONS.iter().map(|(_, bytes)| hex_encode(&sha256(bytes))).collect()
+}
+
+pub fn refresh_extensions(root: &Path, previous: &[String]) -> std::io::Result<bool> {
+    use std::fs;
+    use std::io::{Error, Write};
+    let mut changes = Vec::new();
+    for (i, (name, contents)) in EXTENSIONS.iter().enumerate() {
+        let file = root.join(name);
+        let dir = file.parent().unwrap();
+        if !dir.try_exists()? { continue; }
+        if dir.is_symlink() || file.is_symlink() {
+            return Err(Error::other("Linked extension"));
+        }
+        let current = fs::read(&file)?;
+        if current == *contents { continue; }
+        if previous.get(i) != Some(&hex_encode(&sha256(&current))) {
+            return Err(Error::other("Modified extension"));
+        }
+        changes.push((file, contents));
     }
+    for (file, data) in &changes {
+        let temp = file.with_extension(format!("{}.new", std::process::id()));
+        let mut output = fs::File::create_new(&temp)?;
+        let write = output.write_all(data).and_then(|_| output.sync_all());
+        drop(output);
+        if let Err(error) = write.and_then(|_| fs::rename(&temp, file)) {
+            let _ = fs::remove_file(temp);
+            return Err(error);
+        }
+    }
+    Ok(!changes.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_only_offers_complete_newer_windows_releases() {
+        let channel = UpdateChannel::Releases;
+        let arch = if cfg!(target_arch = "x86") { "x86" } else { "x86_64" };
+        let assets = ["exe", "blocks"].map(|ext| {
+            let name = format!("UnThinkingChess-windows-{arch}.{ext}");
+            serde_json::json!({
+                "name": name,
+                "state": "uploaded",
+                "size": 100,
+                "browser_download_url": format!("https://github.com/fadhlanel/UnThinkingChess/releases/download/v2.10.0/{name}")
+            })
+        });
+        let mut json = serde_json::json!({"tag_name": "v2.10.0", "assets": assets});
+        assert_eq!(UpdateState::Idle.label(), "Check Update");
+        for local in ["2.10.0", "3.0.0"] {
+            assert!(release_from_json(&json, channel, local).unwrap().is_none());
+        }
+        let release = release_from_json(&json, channel, "2.9.9").unwrap().unwrap();
+        assert_eq!(release.version, "2.10.0");
+        assert_eq!(UpdateState::Available(release).label(), "Update");
+        json["assets"][0]["state"] = "starter".into();
+        assert!(release_from_json(&json, channel, "2.9.9").is_err());
+        json["assets"][0]["state"] = "uploaded".into();
+        json["assets"][0]["browser_download_url"] = "https://example.org/file".into();
+        assert!(release_from_json(&json, channel, "2.9.9").is_err());
+        json["assets"] = serde_json::json!([]);
+        assert!(release_from_json(&json, channel, "2.9.9").is_err());
+        json["tag_name"] = "v3.0.0-beta".into();
+        assert!(release_from_json(&json, channel, "2.9.9").is_err());
+    }
+
+    #[test]
+    fn patch_accepts_ranges_or_full_exe_and_rejects_corruption() {
+        let old = vec![1; BLOCK_SIZE + 15];
+        let mut new = old.clone();
+        new[BLOCK_SIZE] = 2;
+        let manifest = BlockManifest {
+            version: "3.0.0".into(),
+            total_size: new.len(),
+            block_size: BLOCK_SIZE,
+            full_hash: sha256(&new),
+            blocks: new.chunks(BLOCK_SIZE).map(sha256).collect(),
+        };
+        let result = assemble(&old, &manifest, |range| {
+            assert_eq!(range, Some((BLOCK_SIZE, new.len() - 1)));
+            Ok((206, new[BLOCK_SIZE..].to_vec()))
+        });
+        assert_eq!(result.unwrap(), new);
+        assert_eq!(assemble(&old, &manifest, |_| Ok((200, new.clone()))).unwrap(), new);
+        assert!(assemble(&old, &manifest, |_| Ok((200, vec![0; 15]))).is_err());
+        assert!(assemble(&old, &manifest, |_| Ok((206, vec![0; 15]))).is_err());
+    }
+
+    #[test]
+    fn executable_swap_keeps_previous_build() {
+        let root = std::env::temp_dir().join(format!("utc-swap-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let exe = root.join("app.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        replace_exe(&exe, b"new").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(exe.with_extension("exe.old")).unwrap(), b"old");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extension_reload_only_when_bundled_files_change() {
+        let root = std::env::temp_dir().join(format!("utc-ext-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut hashes = extension_hashes();
+        assert!(!refresh_extensions(&root, &hashes).unwrap());
+        std::fs::create_dir(root.join("ext")).unwrap();
+        for (name, bytes) in &EXTENSIONS[..3] {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        assert!(!refresh_extensions(&root, &hashes).unwrap());
+        let path = root.join(EXTENSIONS[0].0);
+        std::fs::write(&path, b"old").unwrap();
+        assert!(refresh_extensions(&root, &hashes).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        hashes[0] = hex_encode(&sha256(b"old"));
+        assert!(refresh_extensions(&root, &hashes).unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), EXTENSIONS[0].1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn sha256_known_vector() {

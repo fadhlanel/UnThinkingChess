@@ -232,6 +232,7 @@ extern "system" {
     pub fn CreateMutexW(lpMutexAttributes: *const c_void, bInitialOwner: BOOL, lpName: *const u16) -> HANDLE;
     pub fn GetLastError() -> DWORD;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn WaitForSingleObject(handle: HANDLE, milliseconds: DWORD) -> DWORD;
     pub fn GetTickCount64() -> u64;
     pub fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE;
     pub fn QueryFullProcessImageNameW(hProcess: HANDLE, dwFlags: DWORD, lpExeName: *mut u16, lpdwSize: *mut DWORD) -> BOOL;

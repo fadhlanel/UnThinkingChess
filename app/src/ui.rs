@@ -138,7 +138,7 @@ pub struct UiState {
     pub note: String,
     pub opp_notify: String,
     pub update_status: String,
-    pub update_busy: bool,
+    pub update: crate::updater::UpdateState,
     pub update_channel: crate::updater::UpdateChannel,
     pub discord_rpc: bool,
     pub rows: Vec<Row>,
@@ -199,9 +199,9 @@ impl Default for UiState {
             status: "Waiting for supported board\u{2026}".into(),
             note: String::new(),
             opp_notify: String::new(),
-            update_status: format!("v{CURRENT_VERSION} \u{00B7} nightly"),
-            update_busy: false,
-            update_channel: crate::updater::UpdateChannel::Nightly,
+            update_status: format!("v{CURRENT_VERSION} \u{00B7} releases"),
+            update: crate::updater::UpdateState::Idle,
+            update_channel: crate::updater::UpdateChannel::Releases,
             discord_rpc: true,
             rows: Vec::new(),
             arrows: Vec::new(),
@@ -1189,10 +1189,10 @@ pub unsafe fn render_panel(
                 let dr_kx = if s.discord_rpc { dr_sw_x + dr_sw_w - 14.0 * sc } else { dr_sw_x + 2.0 * sc };
                 fill_circle(g, if s.discord_rpc { ink } else { C_TEXT_W }, dr_kx, dr_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
 
-                // Check For Update button + icon-only channel switch + website icon
-                fill_rr(g, if s.update_busy { th.on_bg } else if hover == Hit::CheckUpdate { th.btn_hov } else { th.btn }, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 6.0 * sc);
-                stroke_rr(g, if s.update_busy { th.accent } else { th.border }, 1.0, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 6.0 * sc);
-                text(g, if s.update_busy { "Checking\u{2026}" } else { "Check For Update" }, 10.2 * sc * tx_scale, true, if s.update_busy { th.accent_hi } else { th.text_p }, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 1);
+                let highlight = !matches!(s.update, crate::updater::UpdateState::Idle);
+                fill_rr(g, if highlight { th.on_bg } else if hover == Hit::CheckUpdate { th.btn_hov } else { th.btn }, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 6.0 * sc);
+                stroke_rr(g, if highlight { th.accent } else { th.border }, 1.0, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 6.0 * sc);
+                text(g, s.update.label(), 10.2 * sc * tx_scale, true, if highlight { th.accent_hi } else { th.text_p }, b.check_update.x, b.check_update.y, b.check_update.width, b.check_update.height, 1);
 
                 let is_nightly = s.update_channel == crate::updater::UpdateChannel::Nightly;
                 fill_rr(g, if hover == Hit::UpdateChannelToggle { th.btn_hov } else if !is_nightly { th.on_bg } else { th.btn }, b.update_channel.x, b.update_channel.y, b.update_channel.width, b.update_channel.height, 6.0 * sc);

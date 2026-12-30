@@ -61,7 +61,7 @@ use crate::openings::{self, Category};
 use crate::settings;
 use crate::theme;
 use crate::ui::{self, Arrow, Badge, ClassCounts, Hit, Row, Surface, UiState};
-use crate::updater::{self, UpdateResult};
+use crate::updater::{self, UpdateState};
 use crate::win::*;
 
 const PORT: u16 = 47821;
@@ -363,37 +363,87 @@ thread_local! {
         std::cell::RefCell::new((Surface::new(), Surface::new(), Surface::new()));
 }
 
-fn spawn_delta_update() {
-    let (ah, channel) = {
+const UPDATE_NOTICE: UINT = WM_APP + 2;
+const UPDATE_ERROR: UINT = WM_APP + 3;
+
+fn start_update(manual: bool) {
+    let (channel, install, previous) = {
         let mut st = app().lock().unwrap();
-        if st.state.update_busy { return; }
-        st.state.update_busy = true;
-        let ch = st.state.update_channel;
-        st.state.update_status = format!("Checking {} manifest\u{2026}", ch.label());
-        st.state.rev = st.state.rev.wrapping_add(1);
-        (st.arrows_hwnd, ch)
+        let s = &mut st.state;
+        if s.update.busy() { return; }
+        let previous = match &s.update {
+            UpdateState::Available(release) => Some(release.clone()),
+            _ => None,
+        };
+        let install = manual && previous.is_some();
+        if install {
+            s.update = UpdateState::Installing;
+            s.update_status = "Downloading and verifying…".into();
+        } else {
+            s.update = UpdateState::Checking;
+            s.update_status = format!("Checking {}…", s.update_channel.label());
+        }
+        s.rev = s.rev.wrapping_add(1);
+        (s.update_channel, install, previous)
     };
-    if !ah.is_null() { unsafe { PostMessageW(ah, WM_APP + 1, 0, 0); } }
+    render_all(false);
 
     std::thread::spawn(move || {
-        let msg = match updater::check_and_apply_delta(channel) {
-            UpdateResult::UpToDate(v) => format!("Up to date (v{v} \u{00B7} {})", channel.label()),
-            UpdateResult::Patched { version, changed_bytes, total_bytes } => {
-                let kb = (changed_bytes as f64 / 1024.0).max(0.1);
-                let pct = if total_bytes > 0 { (changed_bytes as f64 * 100.0) / total_bytes as f64 } else { 0.0 };
-                format!("Patched v{version} ({kb:.1} KB / {pct:.1}%) \u{2014} Restart!")
+        let mut notice = WM_APP + 1;
+        let (state, status) = if install {
+            let release = previous.unwrap();
+            match updater::install(&release) {
+                Ok(exe) => {
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.arg("--after-update").arg(std::process::id().to_string()).args(updater::extension_hashes());
+                    if CAPTURE_VISIBLE.load(Ordering::Relaxed) { cmd.arg("--capture-visible"); }
+                    if cmd.spawn().is_ok() { std::process::exit(0); }
+                    notice = UPDATE_ERROR;
+                    (UpdateState::Installed, format!("v{} installed. Reopen the app.", release.version))
+                }
+                Err(error) => {
+                    notice = UPDATE_ERROR;
+                    (UpdateState::Idle, error)
+                }
             }
-            UpdateResult::Failed(e) => format!("Update: {e}"),
+        } else {
+            match updater::check(channel) {
+                Ok(Some(release)) => {
+                    if previous.as_ref().map(|r| &r.version) != Some(&release.version) {
+                        notice = UPDATE_NOTICE;
+                    }
+                    let msg = format!("v{} available · Update and restart", release.version);
+                    (UpdateState::Available(release), msg)
+                }
+                Ok(None) => (UpdateState::Idle, format!("Up to date · v{}", updater::CURRENT_VERSION)),
+                Err(error) => (UpdateState::Idle, format!("Check failed: {error}")),
+            }
         };
         let ah = {
             let mut st = app().lock().unwrap();
-            st.state.update_busy = false;
-            st.state.update_status = msg;
+            st.state.update = state;
+            st.state.update_status = status;
             st.state.rev = st.state.rev.wrapping_add(1);
             st.arrows_hwnd
         };
-        if !ah.is_null() { unsafe { PostMessageW(ah, WM_APP + 1, 0, 0); } }
+        unsafe { PostMessageW(ah, notice, 0, 0); }
     });
+}
+
+unsafe fn show_update_notice(error: bool) {
+    let message = {
+        let st = app().lock().unwrap();
+        if error {
+            st.state.update_status.clone()
+        } else if let UpdateState::Available(release) = &st.state.update {
+            format!("UnThinkingChess v{} is available. You have v{}.\n\nUpdate and restart now?\nChoose No to update later from Home.",
+                release.version, updater::CURRENT_VERSION)
+        } else { return; }
+    };
+    let flags = if error { 0x30 } else { 0x40 | 0x04 | 0x100 }; // Yes/No, default No
+    if MessageBoxW(null_mut(), wide(&message).as_ptr(), wide("UnThinkingChess Update").as_ptr(), flags) == 6 {
+        start_update(true);
+    }
 }
 
 fn handle_payload(body: &str) -> Option<String> {
@@ -1091,6 +1141,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
             let t = hit_test(hwnd, x, y);
             if t == Hit::None { return 0; }
             if t == Hit::Kill {
+                if matches!(app().lock().unwrap().state.update, UpdateState::Installing) { return 0; }
                 let (ah, ph, fh) = {
                     let st = app().lock().unwrap();
                     (st.arrows_hwnd, st.panel_hwnd, st.fab_hwnd)
@@ -1101,7 +1152,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 std::process::exit(0);
             }
             if t == Hit::CheckUpdate {
-                spawn_delta_update();
+                start_update(true);
                 return 0;
             }
             if t == Hit::Website {
@@ -1246,6 +1297,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         discord::update(st.state.discord_rpc, &format!("UnThinkingChess v{}", updater::CURRENT_VERSION), &st_txt);
                     }
                     Hit::UpdateChannelToggle => {
+                        if st.state.update.busy() { return 0; }
+                        st.state.update = UpdateState::Idle;
                         st.state.update_channel = match st.state.update_channel {
                             updater::UpdateChannel::Nightly => updater::UpdateChannel::Releases,
                             updater::UpdateChannel::Releases => updater::UpdateChannel::Nightly,
@@ -1451,6 +1504,7 @@ unsafe extern "system" fn arrows_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
         WM_NCHITTEST => HTTRANSPARENT,
         WM_DISPLAYCHANGE => { render_all(true); 0 }
         WM_TIMER => {
+            if wp == 2 { start_update(false); }
             if wp == 1 {
                 let now = GetTickCount64();
 
@@ -1592,6 +1646,19 @@ pub fn run() {
         native_host_loop();
         return;
     }
+    let updated = args.get(1).map(String::as_str) == Some("--after-update");
+    if updated {
+        if let Some(pid) = args.get(2).and_then(|p| p.parse::<u32>().ok()) {
+            // Wait for the old instance to release its mutex and HTTP port.
+            unsafe {
+                let handle = OpenProcess(0x00100000, 0, pid);
+                if !handle.is_null() {
+                    WaitForSingleObject(handle, 15000);
+                    CloseHandle(handle);
+                }
+            }
+        }
+    }
     register_native_host(EXT_ID);
     unsafe {
         let mtx = CreateMutexW(null_mut(), 1, wide("Local\\WinSync_UnChessV2").as_ptr());
@@ -1650,13 +1717,31 @@ pub fn run() {
         ShowWindow(panel, SW_HIDE);
         ShowWindow(fab, SW_HIDE);
         SetTimer(arrows, 1, 100, null_mut());
+        SetTimer(arrows, 2, 6 * 60 * 60 * 1000, null_mut());
 
         std::thread::Builder::new().name("http".into()).spawn(serve_http).ok();
         std::thread::Builder::new().name("engine".into()).stack_size(8 * 1024 * 1024).spawn(engine_loop).ok();
         discord::start();
+        if updated {
+            let refreshed = std::env::current_exe().and_then(|exe|
+                updater::refresh_extensions(exe.parent().unwrap(), args.get(3..9).unwrap_or_default())
+            );
+            let message = match refreshed {
+                Ok(true) => "Update installed. Reload UnChess Reader in your browser, then refresh the chess tab.",
+                Ok(false) => "Update installed. No browser reload needed.",
+                Err(_) => "App updated. Extension sync failed. Check for modified files or write restrictions in ext and ext-ff.",
+            };
+            MessageBoxW(null_mut(), wide(message).as_ptr(), wide("UnThinkingChess Update").as_ptr(), 0x40);
+        }
+        start_update(false);
 
         let mut msg = std::mem::zeroed::<MSG>();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.hwnd == arrows && matches!(msg.message, UPDATE_NOTICE | UPDATE_ERROR) {
+                render_all(false);
+                show_update_notice(msg.message == UPDATE_ERROR);
+                continue;
+            }
             if msg.hwnd == arrows && msg.message == WM_APP + 1 {
                 render_all(false);
                 continue;

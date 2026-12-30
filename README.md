@@ -39,7 +39,7 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 - **Stealth & Hotkeys**: `WDA_EXCLUDEFROMCAPTURE (0x11)`, zero-console Win32 Toolhelp32 recorder detection, and no-focus-steal hotkeys.
 - **3D Beveled Move Classification Badges**: Crisp vector badges for Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy, Mistake, Blunder, Miss, and Tricky.
 - **Real-time Mod API & Discord RPC**: Local HTTP endpoints for JS mods, themes, icons/thumbnails, and live status. Built-in Discord Rich Presence IPC (`1585911772148404227`).
-- **Byte-Delta Auto-Updater**: Checks `nightly` or `releases` and patches only changed 4 KB SHA-256 blocks.
+- **Windows updates** — The app checks stable releases at startup and every six hours. Select **Check Update** on Home to check manually. When a newer build is available, choose **Yes** in the prompt or select **Update** later. The app verifies the download and restarts automatically. Keep the unpacked `ext` and `ext-ff` folders beside the EXE. If their files change, reload UnChess Reader in your browser and refresh the chess tab. Linux packages use their normal installation process.
 
 ## Built-in Themes
 
