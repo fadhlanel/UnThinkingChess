@@ -137,3 +137,32 @@ pub fn limits(level: i32, depth: i32) -> (i32, u64) {
 pub fn label(level: i32) -> String {
     if level == 0 { "Stockfish".into() } else { format!("Human {level}") }
 }
+
+pub fn ratings(players: &serde_json::Value) -> [Option<i32>; 2] {
+    ["you", "opponent"].map(|side| {
+        players[side]["rating"].as_i64().filter(|n| (100..=4000).contains(n)).map(|n| n as i32)
+    })
+}
+
+// Choose among plausible alternatives once per position. Never disturb mate
+// lines or the unmodified search results used for move classification.
+pub fn human_order(lines: &mut [Line], level: i32, position: u64) {
+    if lines.len() < 2 || level == 0 || lines[0].mate.is_some() { return; }
+    let strength = (level.clamp(200, 2000) - 200) as f64 / 1800.;
+    let tolerance = 1.0 + 9.0 * (1.0 - strength);
+    let weight = |line: &Line| {
+        let loss = (lines[0].win - line.win).max(0.);
+        if loss > tolerance || line.mate.is_some() { 0.0 }
+        else { (1.0 - 0.85 * strength) * (-2.0 * loss / tolerance).exp() }
+    };
+    let weights: Vec<f64> = lines.iter().skip(1).map(weight).collect();
+    let mut pick = ((position >> 11) as f64 / (1u64 << 53) as f64) * (1. + weights.iter().sum::<f64>());
+    for (i, w) in weights.iter().enumerate() {
+        pick -= w;
+        if pick < 0. {
+            lines[..=i+1].rotate_right(1);
+            for (idx, line) in lines.iter_mut().enumerate() { line.rank = idx as i32 + 1; }
+            break;
+        }
+    }
+}

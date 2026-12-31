@@ -149,6 +149,17 @@ pub fn get(idx: usize) -> Theme {
     THEMES[idx % THEMES.len()]
 }
 
+pub fn arrow_palette(idx: usize, custom: &str, colors: [Option<u32>; 3], my_turn: bool) -> [u32; 3] {
+    let base = get(idx);
+    let defaults = if base.name == "Mono" && custom.is_empty() {
+        if my_turn { [0xFFFFFF, 0x242424, 0xABABAB] } else { [0x141414, 0xDDDDDD, 0x777777] }
+    } else {
+        let th = if custom.is_empty() { base } else { load_custom_overrides(custom, base) };
+        if my_turn { [th.accent_hi, th.btn, th.text_m] } else { [th.btn, th.accent_hi, th.text_m] }
+    };
+    std::array::from_fn(|i| colors[i].unwrap_or(defaults[i]) & 0xFFFFFF)
+}
+
 pub fn load_custom_overrides(path: &str, base: Theme) -> Theme {
     let Ok(txt) = std::fs::read_to_string(path) else { return base; };
     let mut t = base;

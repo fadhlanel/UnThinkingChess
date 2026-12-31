@@ -88,6 +88,9 @@ pub struct UiState {
     pub show_eval: bool,
     pub depth: i32,
     pub human_elo: i32,
+    pub adaptive: bool,
+    pub effective_elo: i32,
+    pub players: serde_json::Value,
     pub engine_mode: String,
     pub stockfish_path: String,
     pub hotkey_ui: u8,
@@ -136,15 +139,7 @@ pub struct UiState {
 
 impl UiState {
     pub fn arrow_palette(&self, my_turn: bool) -> [u32; 3] {
-        let base = crate::theme::get(self.theme_idx);
-        let defaults = if base.name == "Mono" && self.custom_theme_path.is_empty() {
-            if my_turn { [0xFFFFFF, 0x242424, 0xABABAB] } else { [0x141414, 0xDDDDDD, 0x777777] }
-        } else {
-            let th = if self.custom_theme_path.is_empty() { base }
-                else { crate::theme::load_custom_overrides(&self.custom_theme_path, base) };
-            if my_turn { [th.accent_hi, th.btn, th.text_m] } else { [th.btn, th.accent_hi, th.text_m] }
-        };
-        std::array::from_fn(|i| self.arrow_colors[i].unwrap_or(defaults[i]) & 0xFFFFFF)
+        crate::theme::arrow_palette(self.theme_idx, &self.custom_theme_path, self.arrow_colors, my_turn)
     }
 }
 
@@ -164,6 +159,9 @@ impl Default for UiState {
             show_eval: true,
             depth: 7,
             human_elo: 1600,
+            adaptive: true,
+            effective_elo: 1600,
+            players: serde_json::Value::Null,
             engine_mode: "builtin".into(),
             stockfish_path: String::new(),
             hotkey_ui: 0x77,
@@ -238,6 +236,7 @@ pub enum Hit {
     EvalBar,
     Depth,
     Level(i32),
+    Adaptive,
     PickerBtn,
     CopyFen,
     PkAuto,
@@ -301,6 +300,7 @@ pub struct HitBoxes {
     pub depth: RectF,
     pub fen: RectF,
     pub levels: [RectF; 11],
+    pub adaptive: RectF,
     pub picker: RectF,
     pub pk_auto: RectF,
     pub pk_gambit: RectF,
@@ -519,6 +519,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         depth: RectF { x: pad + pw * 2.95 + p_gap * 3.0, y: pill_y, width: pw * 1.05, height: pill_h },
         fen: RectF { x: pad + pw * 4.00 + p_gap * 4.0, y: pill_y, width: pw, height: pill_h },
         levels,
+        adaptive: RectF { x: pad, y: pill_y2, width: 108.0 * sc, height: 20.0 * sc },
         picker: RectF { x: fw - pad - 179.0 * sc, y: pill_y2, width: 179.0 * sc, height: 20.0 * sc },
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
         mod_filters, mod_add, mod_rows,
@@ -986,11 +987,35 @@ unsafe fn draw_arrow(g: *mut c_void, a: &Arrow, color: u32, sc: f64, vx: i32, vy
     GdipDeletePath(path);
 }
 
-unsafe fn draw_badge(g: *mut c_void, b: &Badge, sc: f64, vx: i32, vy: i32) {
+unsafe fn brilliant_burst(g: *mut c_void, x: f32, y: f32, radius: f32, t: f32) {
+    let fade = (1.0 - t).powi(2);
+    let tint = |rgb: u32| rgb | (((255.0 * fade) as u32) << 24);
+    let reach = radius * (1.0 + 3.8 * (1.0 - (1.0 - t).powi(3)));
+    let mut pen = null_mut();
+    GdipCreatePen1(tint(0x43F6DA), radius * 0.18, 2, &mut pen);
+    GdipDrawEllipse(g, pen, x-reach, y-reach, 2.0*reach, 2.0*reach);
+    GdipDeletePen(pen);
+    for i in 0..12 {
+        let angle = i as f32 * std::f32::consts::TAU / 12.0 + t * 0.45;
+        let distance = reach * if i % 2 == 0 { 1.15 } else { 0.8 };
+        let dx = x + angle.cos() * distance;
+        let dy = y + angle.sin() * distance + t*t*radius;
+        let r = radius * (0.15 + 0.38 * (t * std::f32::consts::PI).sin());
+        let col = tint(if i % 2 == 0 { 0x59FFE5 } else { 0xFFFFFF });
+        line(g, col, r * 0.38, dx-r, dy, dx+r, dy);
+        line(g, col, r * 0.38, dx, dy-r, dx, dy+r);
+    }
+}
+
+unsafe fn draw_badge(g: *mut c_void, b: &Badge, sc: f64, vx: i32, vy: i32, effect: Option<f32>) {
     if !b.active { return; }
     let cx = (b.x * sc) as f32 - vx as f32;
     let cy = (b.y * sc) as f32 - vy as f32;
-    let r = (b.radius * sc).max(9.5) as f32;
+    let mut r = (b.radius * sc).max(9.5) as f32;
+    if let Some(t) = effect.filter(|t| *t < 1.0) {
+        brilliant_burst(g, cx, cy, r, t);
+        r *= 1.0 + 0.45 * ((t * 3.0).min(1.0) * std::f32::consts::PI).sin();
+    }
     let rgb = b.color & 0x00FFFFFF;
     // Darker 3D bottom bevel matching Chess.com brand move-classification icons
     let dr = (((rgb >> 16) & 0xFF) as f32 * 0.72) as u32;
@@ -1037,7 +1062,11 @@ pub unsafe fn render_arrows(surf: &mut Surface, hwnd: HWND, s: &UiState, d_scale
                     draw_arrow(gp.0, a, color, d_scale, vx, vy);
                 }
             }
-            if s.badge.active { draw_badge(gp.0, &s.badge, d_scale, vx, vy); }
+            if s.badge.active {
+                let effect = s.review.badge.as_ref().filter(|g| g.kind == "brilliant")
+                    .map(|g| g.at.elapsed().as_secs_f32() / 1.4);
+                draw_badge(gp.0, &s.badge, d_scale, vx, vy, effect);
+            }
         }
         present(hwnd, surf.dc, scr, vw, vh);
     }
@@ -1567,9 +1596,9 @@ pub unsafe fn render_panel(
 
                 let fy = b.best.y - 7.0 * sc;
                 line(g, th.div, 1.0, 0.0, fy, fw, fy);
-                text(g, "Human ELO", 10.0 * sc, true, th.text_s, pad, b.picker.y, 102.0 * sc, b.picker.height, 0);
+                let auto = if s.adaptive { format!("Human Auto · {}", s.effective_elo) } else { "Human · Auto".into() };
                 for (rc, level) in b.levels.iter().zip(crate::engine::LEVELS) {
-                    let active = s.human_elo == level;
+                    let active = !s.adaptive && s.human_elo == level;
                     let label = if level == 0 { "Stockfish".to_owned() } else { level.to_string() };
                     let color = if active { th.accent } else if hover == Hit::Level(level) { th.btn_hov } else { th.btn };
                     fill_rr(g, color, rc.x, rc.y, rc.width, rc.height, 5.0 * sc);
@@ -1578,6 +1607,7 @@ pub unsafe fn render_panel(
                 let d_lbl = format!("D:{}", s.depth);
                 let p_lbl = format!("{} \u{25BE}", openings::label(s.book_cat, s.book_idx));
                 for (on, lbl, rc, h) in [
+                    (s.adaptive, auto.as_str(), b.adaptive, Hit::Adaptive),
                     (s.best_only, "Best", b.best, Hit::BestOnly),
                     (s.show_pv, "PV", b.pv, Hit::Pv),
                     (s.show_eval, "Eval", b.eval, Hit::EvalBar),

@@ -11,14 +11,16 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Fork Adjustments
 
-- **Engine** — Choose a Human preset directly from the 200–2000 grid, or select Stockfish below it. The active choice is highlighted. Human levels are approximate. Install Stockfish separately and select its executable in Windows Settings, set STOCKFISH, or put stockfish on PATH.
+- **Engine** — Human Auto estimates a playing level using your rating, the opponent's rating and, after three rated moves per side, the difference in observed accuracy. It falls back to the selected Human level if your rating is unavailable. It can suggest a close alternative while keeping the original analysis for review. These levels are estimates. Choosing a fixed 200–2000 preset or Stockfish disables Auto. Install Stockfish separately and select its executable in Windows Settings, set STOCKFISH, or put stockfish on PATH.
 - **Configurable hotkeys**: Rebind the toggle, pause, and panic-hide actions from the settings UI instead of relying only on the upstream defaults.
-- **Linux panel** — Drag the title to move the panel. Select an engine and one of the three display modes directly. Escape closes the app.
+- **Linux panel** — Drag the title to move the panel. Analysis controls arrows, move suggestions and the engine. Review controls move badges. Open Display to choose Overlay, Web Local or Web LAN. F9 pauses analysis while the panel is focused. Escape closes the app. Preferences are saved in `$XDG_CONFIG_HOME/unthinkingchess/settings.json` or `~/.config/unthinkingchess/settings.json`.
+- **Linux overlay** — Reload the bundled UnChess Reader 2.2.0 or newer and refresh the game tab. The extension draws click-through arrows and move badges on the board in the browser, including on Wayland. These graphics can appear in screen captures.
 - **Display** — Choose Overlay, Web Local or Web LAN in Windows Settings or on the Linux panel. Select an active web mode again to reopen it. Leave the game visible in a separate window. The board uses the bundled Space Grotesk font and vector chess pieces. Select a candidate move to follow its arrow, choose All to compare alternatives, or flip the board.
 
-- **Game review** — Web Local and Web LAN show the game status, your accuracy and the number of your rated moves in each category. Hide the live breakdown with the Move classification switch on each device. The final breakdown opens automatically. Totals include only moves observed and rated during this session.
+- **Web board** — Open Style to change the board, choose Classic or Geometric pieces, and customize the colors. Each browser remembers its own choices for that board address. The default is Mono. Both players' names, ratings and clock readings appear when exposed by the game page. Paired LAN viewers can see this information too.
+- **Game review** — The last rated move gets a badge at the destination square. Brilliant moves trigger a brief animation in the active display. Web Local and Web LAN show game status, your accuracy and the number of your rated moves in each category. The Move classification switch hides the live breakdown and badges per device. The final breakdown opens automatically. Totals include only moves observed and rated during this session.
 - **Results** — The app detects checkmate, stalemate and basic insufficient material from the board. Reload the updated browser extension and refresh your game tab to receive site results such as resignations and timeouts. The app never treats a negative evaluation as a loss.
-- **Arrow colors on Windows** — Open Settings and choose swatch 1, 2 or 3 to change that move’s arrow. The choices are saved and also appear on the web board. Reset next to the swatches clears just these colors and restores the active overlay theme.
+- **Arrow colors** — Open Settings and choose swatch 1, 2 or 3 to change that move’s arrow. The choices are saved and also appear on the web board. On Linux, use the palette or select Use theme color to restore a single arrow.
 
 **Connect a phone** — Choose Web LAN and open Share on the host board. Scan the QR code or type the displayed address and enter the six-digit PIN. The server tries port 8787 first and picks a free port if needed. The copied link includes the PIN. Use only a trusted network because LAN traffic uses plain HTTP. Switching to Overlay or closing the app ends sharing. Web Local is loopback only.
 
@@ -49,7 +51,7 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 | Theme | Background | Accent |
 | :--- | :--- | :--- |
-| **Chess** | `#24231F` | `#81B64C` |
+| **Mono** | `#101010` | `#ECECEC` |
 | **Lichess** | `#161512` | `#3692E7` |
 | **Duolingo** | `#131F24` | `#00CD9C` |
 | **Solarized Dark** | `#002B36` | `#859900` |

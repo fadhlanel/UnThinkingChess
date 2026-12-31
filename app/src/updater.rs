@@ -3,7 +3,8 @@
 // uses HTTP Range when practical, verifying the final executable before installation.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::null_mut;
 
 use crate::win::wide;
@@ -337,7 +338,6 @@ pub enum UpdateState {
     Checking,
     Available(Release),
     Installing,
-    Installed,
 }
 
 impl UpdateState {
@@ -347,12 +347,11 @@ impl UpdateState {
             Self::Checking => "Checking…",
             Self::Available(_) => "Update",
             Self::Installing => "Updating…",
-            Self::Installed => "Restart required",
         }
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Installing | Self::Installed)
+        matches!(self, Self::Checking | Self::Installing)
     }
 }
 
@@ -406,7 +405,7 @@ pub fn check(channel: UpdateChannel) -> Result<Option<Release>, String> {
     release_from_json(&json, channel, CURRENT_VERSION)
 }
 
-pub fn install(release: &Release) -> Result<std::path::PathBuf, String> {
+pub fn install(release: &Release, capture_visible: bool) -> Result<(), String> {
     let manifest = manifest(&release.blocks_url)?;
     if manifest.version != release.version || version(&manifest.version)? <= version(CURRENT_VERSION)?
         || release.digest.is_some_and(|hash| hash != manifest.full_hash)
@@ -417,7 +416,66 @@ pub fn install(release: &Release) -> Result<std::path::PathBuf, String> {
     let local_bytes = std::fs::read(&exe_path).map_err(|_| "Cannot read application")?;
     let new_buf = assemble(&local_bytes, &manifest, |range| http_get(&release.exe_url, range))?;
     replace_exe(&exe_path, &new_buf)?;
-    Ok(exe_path)
+    if let Err(error) = start_restarter(&exe_path, capture_visible) {
+        std::fs::rename(backup_path(&exe_path), &exe_path)
+            .map_err(|_| "Restart failed. Restore the .exe.old backup.")?;
+        return Err(format!("Update rolled back. Could not start restarter: {error}"));
+    }
+    Ok(())
+}
+
+fn backup_path(exe: &Path) -> PathBuf {
+    let mut path = exe.as_os_str().to_owned();
+    path.push(".old");
+    path.into()
+}
+
+// Run a short-lived copy of this build from the backup. A real process handle,
+// inherited as stdin, stays valid even if we exit before the helper starts.
+fn start_restarter(exe: &Path, capture_visible: bool) -> std::io::Result<()> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use std::process::Stdio;
+    let handle = unsafe { crate::win::OpenProcess(0x00100000, 0, std::process::id()) }; // SYNCHRONIZE
+    if handle.is_null() { return Err(std::io::Error::last_os_error()); }
+    let parent = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut cmd = Command::new(backup_path(exe));
+    cmd.arg("--restart-update").stdin(Stdio::from(parent));
+    if capture_visible { cmd.arg("--capture-visible"); }
+    cmd.spawn().map(|_| ())
+}
+
+pub fn restart_after_exit(capture_visible: bool) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    let backup = std::env::current_exe().map_err(|e| e.to_string())?;
+    if backup.extension().is_none_or(|ext| ext != "old") {
+        return Err("Invalid update backup".into());
+    }
+    let exe = backup.with_extension("");
+    let parent = std::io::stdin().as_raw_handle();
+    if unsafe { crate::win::WaitForSingleObject(parent, 30000) } != 0 {
+        return Err("The previous app did not exit. Close it before reopening.".into());
+    }
+    let mut cmd = Command::new(&exe);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.args(["--after-update", "0"]).args(extension_hashes());
+    if capture_visible { cmd.arg("--capture-visible"); }
+    // A scanner can briefly hold the freshly written file.
+    for attempt in 0..=10 {
+        match cmd.spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) if attempt < 10 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) =>
+                std::thread::sleep(std::time::Duration::from_millis(200)),
+            Err(e) => {
+                std::fs::rename(&backup, &exe)
+                    .map_err(|_| format!("Restart failed ({e}). Restore the .exe.old backup."))?;
+                let mut previous = Command::new(&exe);
+                if capture_visible { previous.arg("--capture-visible"); }
+                previous.spawn().map_err(|_| "Update rolled back. Reopen the app.")?;
+                return Err(format!("Update rolled back. The new version could not start: {e}"));
+            }
+        }
+    }
+    unreachable!()
 }
 
 fn assemble(local_bytes: &[u8], manifest: &BlockManifest,
@@ -474,7 +532,7 @@ fn assemble(local_bytes: &[u8], manifest: &BlockManifest,
 fn replace_exe(exe_path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let new_path = exe_path.with_extension(format!("exe.{}.new", std::process::id()));
-    let old_path = exe_path.with_extension("exe.old");
+    let old_path = backup_path(exe_path);
     let mut file = std::fs::File::create_new(&new_path).map_err(|_| "Cannot write to app folder")?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);

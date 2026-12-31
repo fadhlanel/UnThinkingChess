@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "UnChess Reader",
-  "version": "2.1.0",
-  "description": "Read-only isolated-world board reader for UnChess (Firefox / Zen)",
+  "version": "2.2.0",
+  "description": "Board reader and Linux move overlay for UnThinkingChess (Firefox / Zen)",
   "permissions": [
     "*://*.chess.com/*",
     "*://*.lichess.org/*",

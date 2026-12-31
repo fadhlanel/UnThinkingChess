@@ -13,9 +13,11 @@ fn settings_path() -> Option<PathBuf> {
 pub fn load(s: &mut UiState) {
     let Some(p) = settings_path() else { return; };
     let Ok(txt) = std::fs::read_to_string(p) else { return; };
+    s.adaptive = false; // Preserve manual presets from earlier builds.
     for line in txt.lines() {
         let Some((k, v)) = line.split_once('\t') else { continue; };
         match k {
+            "adaptive" => s.adaptive = v == "1",
             "arrow_colors" => {
                 for (slot, hex) in s.arrow_colors.iter_mut().zip(v.split(',')) {
                     *slot = if hex.len() == 6 { u32::from_str_radix(hex, 16).ok() } else { None };
@@ -45,7 +47,8 @@ pub fn load(s: &mut UiState) {
             _ => {}
         }
     }
-    if s.engine_mode == "stockfish" { s.human_elo = 0; }
+    if s.engine_mode == "stockfish" { s.human_elo = 0; s.adaptive = false; }
+    s.effective_elo = s.human_elo;
 }
 
 pub fn save(s: &UiState) {
@@ -76,5 +79,5 @@ pub fn save(s: &UiState) {
         s.hotkey_pause,
         s.hotkey_hide,
     );
-    let _ = std::fs::write(p, out);
+    let _ = std::fs::write(p, format!("{out}adaptive\t{}\n", b(s.adaptive)));
 }

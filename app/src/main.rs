@@ -11,7 +11,6 @@ mod openings;
 mod review;
 #[cfg(target_os = "windows")]
 mod settings;
-#[cfg(target_os = "windows")]
 mod theme;
 #[cfg(target_os = "windows")]
 mod ui;
@@ -102,7 +101,8 @@ fn tunnel_state() -> String {
     })).collect::<Vec<_>>();
     serde_json::json!({
         "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
-        "eval":s.head_eval, "eval_pct":s.eval_white_pct, "engine":engine::label(s.human_elo),
+        "eval":s.head_eval, "eval_pct":s.eval_white_pct, "players":s.players,
+        "engine":if s.adaptive { format!("Human Auto {}",s.effective_elo) } else { engine::label(s.human_elo) },
         "status":s.status, "tab_active":st.tab_active, "my_color":s.my_color, "lines":lines
     }).to_string()
 }
@@ -244,40 +244,6 @@ fn stealth_tag() -> u32 {
     (h ^ (h >> 32)) as u32
 }
 
-fn jstr(body: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{key}\"");
-    let i = body.find(&pat)? + pat.len();
-    let rest = body[i..].trim_start().strip_prefix(':')?.trim_start();
-    if !rest.starts_with('"') { return None; }
-    let bytes = rest.as_bytes();
-    let mut out = String::new();
-    let mut idx = 1;
-    while idx < bytes.len() {
-        if bytes[idx] == b'"' { return Some(out); }
-        if bytes[idx] == b'\\' && idx + 1 < bytes.len() { idx += 1; }
-        out.push(bytes[idx] as char);
-        idx += 1;
-    }
-    None
-}
-
-fn jnum(body: &str, key: &str) -> Option<f64> {
-    let pat = format!("\"{key}\"");
-    let i = body.find(&pat)? + pat.len();
-    let rest = body[i..].trim_start().strip_prefix(':')?.trim_start();
-    let end = rest.find(|c: char| !c.is_ascii_digit() && c != '-' && c != '.').unwrap_or(rest.len());
-    rest[..end].parse::<f64>().ok()
-}
-
-fn jbool(body: &str, key: &str) -> Option<bool> {
-    let pat = format!("\"{key}\"");
-    let i = body.find(&pat)? + pat.len();
-    let rest = body[i..].trim_start().strip_prefix(':')?.trim_start();
-    if rest.starts_with("true") { Some(true) }
-    else if rest.starts_with("false") { Some(false) }
-    else { None }
-}
-
 fn recorder_running() -> bool {
     // Pure Win32 Toolhelp32 snapshot: zero child processes, zero cmd flash, <0.2ms
     unsafe {
@@ -393,15 +359,8 @@ fn start_update(manual: bool) {
         let mut notice = WM_APP + 1;
         let (state, status) = if install {
             let release = previous.unwrap();
-            match updater::install(&release) {
-                Ok(exe) => {
-                    let mut cmd = std::process::Command::new(exe);
-                    cmd.arg("--after-update").arg(std::process::id().to_string()).args(updater::extension_hashes());
-                    if CAPTURE_VISIBLE.load(Ordering::Relaxed) { cmd.arg("--capture-visible"); }
-                    if cmd.spawn().is_ok() { std::process::exit(0); }
-                    notice = UPDATE_ERROR;
-                    (UpdateState::Installed, format!("v{} installed. Reopen the app.", release.version))
-                }
+            match updater::install(&release, CAPTURE_VISIBLE.load(Ordering::Relaxed)) {
+                Ok(()) => std::process::exit(0),
                 Err(error) => {
                     notice = UPDATE_ERROR;
                     (UpdateState::Idle, error)
@@ -485,9 +444,10 @@ fn handle_payload(body: &str) -> Option<String> {
             tunnel_json(&st.state.status)
         ));
     }
-    let kind = jstr(body, "kind")?;
+    let payload: serde_json::Value = serde_json::from_str(body).ok()?;
+    let kind = payload["kind"].as_str()?;
     if kind == "tab_ping" {
-        let site = jstr(body, "site").unwrap_or_else(|| "Chess.com".into());
+        let site = payload["site"].as_str().unwrap_or("Chess.com").to_owned();
         unsafe { LAST_PING_MS.store(GetTickCount64(), Ordering::Relaxed); }
         {
             let mut st = app().lock().unwrap();
@@ -510,21 +470,21 @@ fn handle_payload(body: &str) -> Option<String> {
         return Some("{\"ok\":true}".into());
     }
     if kind == "dom_sync" {
-        let fen = jstr(body, "fen")?;
-        let pos = Position::from_fen(&fen)?;
-        let my_color = if jstr(body, "myColor").as_deref() == Some("b") { Color::Black } else { Color::White };
-        let x = jnum(body, "x").unwrap_or(0.0).round() as i32;
-        let y = jnum(body, "y").unwrap_or(0.0).round() as i32;
-        let cell = jnum(body, "cell").unwrap_or(64.0).round() as i32;
-        if cell < 20 { return None; }
-        let coach_blocked = jbool(body, "coachBlocked").unwrap_or(false);
-        let site = jstr(body, "site").unwrap_or_else(|| "Chess.com".into());
+        let fen = payload["fen"].as_str()?;
+        let pos = Position::from_fen(fen)?;
+        let my_color = if payload["myColor"] == "b" { Color::Black } else { Color::White };
+        let x = payload["x"].as_f64().unwrap_or(0.0).round() as i32;
+        let y = payload["y"].as_f64().unwrap_or(0.0).round() as i32;
+        let cell = payload["cell"].as_f64().unwrap_or(64.0).round() as i32;
+        if !(20..=2048).contains(&cell) || x.unsigned_abs() > 1_000_000 || y.unsigned_abs() > 1_000_000 { return None; }
+        let coach_blocked = payload["coachBlocked"] == true;
+        let site = payload["site"].as_str().unwrap_or("Chess.com").to_owned();
         *dom().lock().unwrap() = Some(DomSnap {
             box_: BoardBox { x, y, cell },
             pos,
             my_color,
-            game_id: format!("{site}/{}", jstr(body, "gameId").unwrap_or_default()),
-            result: jstr(body, "gameResult").unwrap_or_default(),
+            game_id: format!("{site}/{}", payload["gameId"].as_str().unwrap_or_default()),
+            result: payload["gameResult"].as_str().unwrap_or_default().to_owned(),
             coach_blocked,
             site: site.clone(),
         });
@@ -538,14 +498,15 @@ fn handle_payload(body: &str) -> Option<String> {
             let mut st = app().lock().unwrap();
             st.tab_active = true;
             st.state.site = site;
+            st.state.players = if coach_blocked { serde_json::Value::Null } else { display::players(&payload) };
         }
         wake_engine();
         return Some("{\"ok\":true}".into());
     }
     if kind == "dom_diag" {
-        let has_b = jbool(body, "hasBoard").unwrap_or(false);
-        let pcnt = jnum(body, "piecesCount").unwrap_or(0.0) as i32;
-        let site = jstr(body, "site").unwrap_or_else(|| "Chess.com".into());
+        let has_b = payload["hasBoard"] == true;
+        let pcnt = payload["piecesCount"].as_f64().unwrap_or(0.0) as i32;
+        let site = payload["site"].as_str().unwrap_or("Chess.com").to_owned();
         if !has_b || pcnt < 2 {
             // Stay hidden on home/lobby/non-game pages and empty decorative boards
             TAB_VISIBLE.store(false, Ordering::Relaxed);
@@ -671,7 +632,7 @@ fn engine_loop() {
         if !TAB_VISIBLE.load(Ordering::Relaxed) || last_dom == 0 || now.saturating_sub(last_dom) > TAB_STALE_MS {
             continue;
         }
-        let (bfg, enabled, show_opp, show_arrows, mc_en, best_only, depth, human_elo, bcat, bidx, sc, ah, reset_req, eng_mode, sf_path) = {
+        let (bfg, enabled, show_opp, show_arrows, mc_en, best_only, depth, human_elo, bcat, bidx, sc, ah, reset_req, eng_mode, sf_path, adaptive, ratings) = {
             let mut st = app().lock().unwrap();
             let rr = st.reset_stats;
             if rr { st.reset_stats = false; }
@@ -680,6 +641,7 @@ fn engine_loop() {
                 st.state.move_class, st.state.best_only, st.state.depth, st.state.human_elo,
                 st.state.book_cat, st.state.book_idx, st.scale, st.arrows_hwnd, rr,
                 st.state.engine_mode.clone(), st.state.stockfish_path.clone(),
+                st.state.adaptive, engine::ratings(&st.state.players),
             )
         };
         if reset_req {
@@ -711,7 +673,7 @@ fn engine_loop() {
         let change = game.observe(&pos, my_color, &game_id, &reported, &engine);
         let changed = change.changed;
         let finished = game.review.outcome.is_some();
-        let classify = !finished && (mc_en || display::mode() != 0);
+        let classify = !finished && (mc_en || adaptive || display::mode() != 0);
         if change.reset {
             cached_lines.clear();
             cached_key = 0;
@@ -721,12 +683,21 @@ fn engine_loop() {
         let my_turn = pos.turn == my_color;
         let flipped = my_color == Color::Black;
         let mut note_up: Option<String> = None;
-        let mut badge_up: Option<Badge> = None;
+        let badge = game.review.badge.as_ref().filter(|_| mc_en && enabled).map(|grade| {
+            let (cx, cy) = bbox.center(grade.to, flipped);
+            Badge {
+                active: true,
+                x: (cx + bbox.cell as f64 * 0.32) / sc,
+                y: (cy - bbox.cell as f64 * 0.32) / sc,
+                radius: (bbox.cell as f64 * 0.17).max(8.0) / sc,
+                color: grade.color,
+                symbol: grade.symbol.to_string(),
+            }
+        }).unwrap_or_default();
         let mut opp_up: Option<String> = None;
 
         if changed {
             if let Some(played) = change.played {
-                let mv = played.mv;
                 let mtxt = played.text;
                 let who = if played.by == Color::White { "White" } else { "Black" };
                 if played.by != my_color && !finished {
@@ -736,16 +707,7 @@ fn engine_loop() {
                     opp_up = Some(String::new());
                     notify_until = 0;
                 }
-                if let Some((key, sym, col, loss)) = played.grade.filter(|_| mc_en) {
-                    let (cx, cy) = bbox.center(mv.to, flipped);
-                    badge_up = Some(Badge {
-                        active: true,
-                        x: (cx + bbox.cell as f64 * 0.34) / sc,
-                        y: (cy - bbox.cell as f64 * 0.34) / sc,
-                        radius: (bbox.cell as f64 * 0.17).max(8.0) / sc,
-                        color: col,
-                        symbol: sym.to_string(),
-                    });
+                if let Some((key, _, _, loss)) = played.grade.filter(|_| mc_en) {
                     note_up = Some(format!(
                         "{who} played {mtxt} \u{2014} {key}{}",
                         if loss < 0.5 { String::new() } else { format!(" (\u{2212}{}%)", loss.round() as i32) }
@@ -758,10 +720,11 @@ fn engine_loop() {
         }
 
         let active_turn = !finished && enabled && (my_turn || show_opp);
-        let (eff_d, eff_ms) = engine::limits(human_elo, depth);
+        let level = if adaptive { game.review.adaptive_level(human_elo, ratings) } else { human_elo };
+        let (eff_d, eff_ms) = engine::limits(level, depth);
         use std::hash::{Hash, Hasher};
         let mut config = std::collections::hash_map::DefaultHasher::new();
-        (human_elo, &engine_path, classify).hash(&mut config);
+        (level, &engine_path, classify).hash(&mut config);
         let search_key = config.finish() ^ pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
 
         let mut lines = if active_turn || classify {
@@ -805,6 +768,7 @@ fn engine_loop() {
         });
         for (i, l) in lines.iter_mut().enumerate() { l.rank = (i + 1) as i32; }
 
+        if adaptive { engine::human_order(&mut lines, level, pos.hash()); }
         // Optional opening book override promoted cleanly to #1
         if active_turn && human_elo != 0 && !lines.is_empty() {
             if let Some(bmv) = openings::lookup(&pos, bcat, bidx) {
@@ -881,9 +845,14 @@ fn engine_loop() {
             }
         } else { 50.0 };
 
+        // A position can change while Stockfish is running.
+        if !TAB_VISIBLE.load(Ordering::Relaxed) || !dom().lock().unwrap().as_ref().is_some_and(|d|
+            !d.coach_blocked && d.game_id == game_id && d.pos == pos && d.my_color == my_color && d.result == reported
+        ) { continue; }
         {
             let mut st = app().lock().unwrap();
-            if st.state.human_elo != human_elo || st.state.stockfish_path != engine_path { continue; }
+            if st.state.human_elo != human_elo || st.state.stockfish_path != engine_path || st.state.adaptive != adaptive { continue; }
+            st.state.effective_elo = level;
             st.state.site = site;
             st.state.my_turn = my_turn;
             st.state.panel_x = (bbox.x + bbox.cell * 8) as f64 / sc + 12.0;
@@ -892,6 +861,12 @@ fn engine_loop() {
             st.state.phase = phase_lbl.into();
             st.state.material = mat_lbl;
             st.state.fen = pos.to_fen();
+            if changed && badge.active && display::mode() == 0 {
+                if let Some(g) = game.review.badge.as_mut().filter(|g| g.kind == "brilliant") {
+                    g.at = std::time::Instant::now();
+                    unsafe { SetTimer(ah, 3, 25, null_mut()); }
+                }
+            }
             st.state.review = game.review.clone();
             if change.reset || finished {
                 st.state.opp_notify.clear();
@@ -915,7 +890,7 @@ fn engine_loop() {
             st.state.rows = rows;
             st.state.arrows = arrows;
             if let Some(n) = note_up { st.state.note = n; }
-            if let Some(b) = badge_up { st.state.badge = b; }
+            st.state.badge = badge;
             if let Some(o) = opp_up { st.state.opp_notify = o; }
             st.state.rev = st.state.rev.wrapping_add(1);
         }
@@ -1010,6 +985,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.pv, fx, fy) { return Hit::Pv; }
         if ui::in_rect(&b.eval, fx, fy) { return Hit::EvalBar; }
         if ui::in_rect(&b.depth, fx, fy) { return Hit::Depth; }
+        if ui::in_rect(&b.adaptive, fx, fy) { return Hit::Adaptive; }
         for (rect, level) in b.levels.iter().zip(engine::LEVELS) {
             if ui::in_rect(rect, fx, fy) { return Hit::Level(level); }
         }
@@ -1219,6 +1195,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                         st.state.engine_mode = "builtin".into();
                         st.state.stockfish_path.clear();
                         st.state.human_elo = 1600;
+                        st.state.adaptive = true;
+                        st.state.effective_elo = 1600;
                         display::reset();
                         st.state.bind_pending = usize::MAX;
                         settings::save(&st.state);
@@ -1259,8 +1237,16 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::Pv => st.state.show_pv = !st.state.show_pv,
                     Hit::EvalBar => st.state.show_eval = !st.state.show_eval,
                     Hit::Depth => st.state.depth = match st.state.depth { 6 => 7, 7 => 8, 8 => 9, _ => 6 },
-                    Hit::Level(level) => {
+                    Hit::Adaptive | Hit::Level(_) => {
+                        let level = match t {
+                            Hit::Level(level) => { st.state.adaptive = false; level }
+                            _ => {
+                                st.state.adaptive = !st.state.adaptive;
+                                if st.state.human_elo == 0 { 1600 } else { st.state.human_elo }
+                            }
+                        };
                         st.state.human_elo = level;
+                        st.state.effective_elo = level;
                         st.state.engine_mode = if st.state.human_elo == 0 { "stockfish" } else { "builtin" }.into();
                         st.state.rows.clear();
                         st.state.arrows.clear();
@@ -1445,6 +1431,15 @@ unsafe extern "system" fn arrows_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
         WM_DISPLAYCHANGE => { render_all(true); 0 }
         WM_TIMER => {
             if wp == 2 { start_update(false); }
+            if wp == 3 {
+                let animate = {
+                    let st = app().lock().unwrap();
+                    display::mode() == 0 && st.state.badge.active && st.state.review.badge.as_ref()
+                        .is_some_and(|g| g.kind == "brilliant" && g.at.elapsed().as_millis() < 1400)
+                };
+                if !animate { KillTimer(hwnd, 3); }
+                render_all(true);
+            }
             if wp == 1 {
                 let now = GetTickCount64();
 
@@ -1574,6 +1569,13 @@ fn native_host_loop() {
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    let capture_visible = args.iter().any(|a| a == "--capture-visible");
+    if args.get(1).map(String::as_str) == Some("--restart-update") {
+        if let Err(error) = updater::restart_after_exit(capture_visible) {
+            unsafe { MessageBoxW(null_mut(), wide(&error).as_ptr(), wide("UnThinkingChess Update").as_ptr(), 0x30); }
+        }
+        return;
+    }
     if let Some(pos) = args.iter().position(|a| a == "--gen-blocks") {
         if let (Some(exe), Some(out)) = (args.get(pos + 1), args.get(pos + 2)) {
             if let Ok(txt) = updater::generate_blocks_manifest(std::path::Path::new(exe), updater::CURRENT_VERSION) {
@@ -1588,13 +1590,14 @@ pub fn run() {
     }
     let updated = args.get(1).map(String::as_str) == Some("--after-update");
     if updated {
-        if let Some(pid) = args.get(2).and_then(|p| p.parse::<u32>().ok()) {
-            // Wait for the old instance to release its mutex and HTTP port.
+        if let Some(pid) = args.get(2).and_then(|p| p.parse::<u32>().ok()).filter(|p| *p != 0) {
+            // Compatibility with releases that launched the new image directly.
             unsafe {
                 let handle = OpenProcess(0x00100000, 0, pid);
                 if !handle.is_null() {
-                    WaitForSingleObject(handle, 15000);
+                    let wait = WaitForSingleObject(handle, 30000);
                     CloseHandle(handle);
+                    if wait != 0 { return; }
                 }
             }
         }
@@ -1605,7 +1608,7 @@ pub fn run() {
         if !mtx.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
-        CAPTURE_VISIBLE.store(args.iter().any(|a| a == "--capture-visible"), Ordering::Relaxed);
+        CAPTURE_VISIBLE.store(capture_visible, Ordering::Relaxed);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let mut gp_tok: usize = 0;
@@ -1666,12 +1669,16 @@ pub fn run() {
             let refreshed = std::env::current_exe().and_then(|exe|
                 updater::refresh_extensions(exe.parent().unwrap(), args.get(3..9).unwrap_or_default())
             );
-            let message = match refreshed {
-                Ok(true) => "Update installed. Reload UnChess Reader in your browser, then refresh the chess tab.",
-                Ok(false) => "Update installed. No browser reload needed.",
-                Err(_) => "App updated. Extension sync failed. Check for modified files or write restrictions in ext and ext-ff.",
-            };
-            MessageBoxW(null_mut(), wide(message).as_ptr(), wide("UnThinkingChess Update").as_ptr(), 0x40);
+            if !matches!(refreshed, Ok(false)) {
+                let message = if refreshed.is_ok() {
+                    "Update installed. Reload UnChess Reader in your browser, then refresh the chess tab."
+                } else {
+                    "App updated. Extension sync failed. Check for modified files or write restrictions in ext and ext-ff."
+                };
+                std::thread::spawn(move || {
+                    MessageBoxW(null_mut(), wide(message).as_ptr(), wide("UnThinkingChess Update").as_ptr(), 0x40);
+                });
+            }
         }
         start_update(false);
 

@@ -25,6 +25,143 @@
   let lastModCss = "";
   let observedEl = null;
   let boardObs = null;
+  let syncId = 0;
+  let overlay = null;
+  let overlayTimer;
+  let overlayBoard = null;
+  let useOverlay = false;
+  let lastBadge = null;
+  let burstStart = -Infinity;
+  let frame = 0;
+
+  function clearOverlay() {
+    clearTimeout(overlayTimer);
+    cancelAnimationFrame(frame);
+    overlay?.remove();
+    overlay = null;
+  }
+
+  function forgetBoard() {
+    overlayBoard = null;
+    lastKey = "";
+    clearOverlay();
+  }
+
+  // Only the Linux app returns arrows. Draw in board units, independent of the
+  // desktop compositor, browser zoom, and the monitor's screen coordinates.
+  function showOverlay(id, arrows, badge) {
+    if (id !== syncId || !overlayBoard || document.hidden) return;
+    useOverlay = Array.isArray(arrows);
+    if (!/^[a-h][1-8]$/.test(badge?.square) || !Number.isInteger(badge?.color)
+        || typeof badge?.symbol !== "string") badge = null;
+    if (!useOverlay || (!arrows.length && !badge)) return clearOverlay();
+    const { rect, flipped } = overlayBoard;
+    const size = Math.round(rect.width * (window.devicePixelRatio || 1));
+    if (size < 1 || size > 8192) return clearOverlay();
+    if (!overlay) {
+      overlay = document.createElement("canvas");
+      overlay.setAttribute("aria-hidden", "true");
+      overlay.style.cssText = "all:initial;position:fixed;pointer-events:none!important;z-index:2147483647";
+      document.documentElement.appendChild(overlay);
+    }
+    const key = JSON.stringify([size, flipped, arrows, badge]);
+    Object.assign(overlay.style, {
+      left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px",
+    });
+    clearTimeout(overlayTimer);
+    overlayTimer = setTimeout(clearOverlay, 1600);
+    if (overlay.drawn === key) return;
+    cancelAnimationFrame(frame);
+    overlay.drawn = key;
+    overlay.width = overlay.height = size;
+    const ctx = overlay.getContext("2d");
+    const center = (sq) => {
+      const x = FILES.indexOf(sq[0]) + 0.5, y = 8.5 - Number(sq[1]);
+      return flipped ? [8 - x, 8 - y] : [x, y];
+    };
+    ctx.scale(size / 8, size / 8);
+    if (badge && badge.id !== lastBadge) {
+      lastBadge = badge.id;
+      burstStart = badge.kind === "brilliant" && !matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? performance.now() : -Infinity;
+    }
+    function paint() {
+      ctx.clearRect(0, 0, 8, 8);
+      drawArrows(ctx, arrows, center);
+      if (!badge) return;
+      const [x, y] = center(badge.square);
+      const t = Math.min(1, (performance.now() - burstStart) / 1400);
+      ctx.save();
+      ctx.translate(x + .31, y - .31);
+      if (t < 1) {
+        ctx.save();
+        ctx.globalAlpha = (1-t)**2;
+        ctx.strokeStyle = "#4bffe4";
+        ctx.lineWidth = .035;
+        const reach = .17 + .65 * (1 - (1-t)**3);
+        ctx.beginPath();
+        ctx.arc(0, 0, reach, 0, 2*Math.PI);
+        ctx.stroke();
+        for (let i = 0; i < 12; i++) {
+          const a = i * Math.PI / 6 + t * .45, r = reach * (i%2 ? .8 : 1.15);
+          const dx = r * Math.cos(a), dy = r * Math.sin(a) + .16*t*t;
+          ctx.strokeStyle = i%2 ? "#fff" : "#4bffe4";
+          ctx.beginPath();
+          ctx.moveTo(dx-.07,dy); ctx.lineTo(dx+.07,dy);
+          ctx.moveTo(dx,dy-.07); ctx.lineTo(dx,dy+.07);
+          ctx.stroke();
+        }
+        ctx.restore();
+        const scale = 1 + .45 * Math.sin(Math.min(1,3*t) * Math.PI);
+        ctx.scale(scale,scale);
+        frame = requestAnimationFrame(paint);
+      }
+      ctx.fillStyle = "#" + (badge.color & 0xffffff).toString(16).padStart(6, "0");
+      ctx.beginPath();
+      ctx.arc(0, 0, .17, 0, 2*Math.PI);
+      ctx.shadowColor = "#0007"; ctx.shadowOffsetY = size/320;
+      ctx.fill();
+      ctx.shadowOffsetY = 0; ctx.shadowColor = "transparent";
+      ctx.fillStyle = "white";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.scale(.01,.01);
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText(badge.symbol.slice(0, 2), 0, 1, 27);
+      ctx.restore();
+    }
+    paint();
+  }
+
+  function drawArrows(ctx, arrows, center) {
+    for (let i = Math.min(3, arrows.length) - 1; i >= 0; i--) {
+      const { uci, color } = arrows[i] || {};
+      if (typeof uci !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)
+          || !Number.isInteger(color) || color < 0 || color > 0xffffff) continue;
+      const [x, y] = center(uci), [tx, ty] = center(uci.slice(2));
+      const [w, alpha, tail, tip] = [[.115, 1, .14, .26], [.078, .92, .12, .24], [.062, .85, .10, .22]][i];
+      const end = Math.hypot(tx - x, ty - y) - tip;
+      if (end <= tail) continue;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.atan2(ty - y, tx - x));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = "#" + color.toString(16).padStart(6, "0");
+      ctx.strokeStyle = color > 0x888888 ? "#0008" : "#fff8";
+      ctx.lineWidth = .016;
+      ctx.beginPath();
+      ctx.arc(tail, 0, w / 2, Math.PI / 2, 1.5 * Math.PI);
+      ctx.lineTo(end - 2.4 * w, -w / 2);
+      ctx.lineTo(end - 2.4 * w, -1.15 * w);
+      ctx.lineTo(end, 0);
+      ctx.lineTo(end - 2.4 * w, 1.15 * w);
+      ctx.lineTo(end - 2.4 * w, w / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   const MOD_SITE_KEY = SITE === "Lichess" ? "lichess" : SITE === "Duolingo" ? "duolingo" : "chess";
 
@@ -48,9 +185,11 @@
       port = api.runtime.connect({ name: "unchess" });
       port.onMessage.addListener((msg) => {
         if (msg && msg.kind === "mods_sync") applyMods(msg.mods);
+        if (msg && msg.kind === "overlay") showOverlay(msg.id, msg.overlay, msg.badge);
       });
       port.onDisconnect.addListener(() => {
         try { void api.runtime.lastError; } catch (_) {}
+        forgetBoard();
         port = null;
       });
     } catch (_) {
@@ -71,13 +210,15 @@
     }
     try {
       const r = api.runtime.sendMessage(msg);
-      if (r && typeof r.catch === "function") r.catch(() => {});
+      if (r) r.then((res) => {
+        if (msg.kind === "dom_sync") showOverlay(msg.id, res?.overlay, res?.badge);
+      }).catch(() => {});
     } catch (_) {}
   }
 
   function resetNavState() {
     lastHref = location.href;
-    lastKey = "";
+    forgetBoard();
     lastSent = 0;
     skipStreak = 0;
     if (boardObs) {
@@ -258,6 +399,7 @@
     }
     const box = toScreenBox(rect);
     return {
+      rect,
       sync: {
         kind: "dom_sync", site: SITE, fen: `${placement} ${turn} - - 0 1`,
         myColor, lastMove, coachBlocked: location.pathname.includes("/play/coach"), ...box,
@@ -362,6 +504,7 @@
       turn = plies > 0 ? (plies % 2 === 1 ? "b" : "w") : "w";
     }
     return {
+      rect,
       sync: { kind: "dom_sync", site: SITE, fen: `${placement} ${turn} - - 0 1`, myColor, lastMove, coachBlocked: false, ...toScreenBox(rect) },
     };
   }
@@ -461,6 +604,7 @@
     }
     lastDuoGrid = grid.slice();
     return {
+      rect,
       sync: { kind: "dom_sync", site: SITE, fen: `${placement} ${turn} - - 0 1`, myColor, lastMove, coachBlocked: false, ...toScreenBox(rect) },
     };
   }
@@ -501,6 +645,33 @@
     return fallback;
   }
 
+  // Scope names and ratings to the two player rows, never the chat or move list.
+  function readPlayers() {
+    const text = el => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
+    function row(side) {
+      const root = document.querySelector(
+        "#board-layout-player-" + side + ", .board-layout-player-" + side +
+        ", .player-" + side + ", .ruser-" + side + ", .player-component." + side +
+        ', [data-cy="player-' + side + '"], [data-player-position="' + side + '"]'
+      );
+      const find = selectors => root?.querySelector(selectors);
+      const nameEl = find('[data-cy="user-tagline-username"], .user-tagline-username, .user-username-component, .cc-user-username-component, .username, .player-name, [data-username], .user-link, a[href*="/member/"], a[href*="/@/"]');
+      const ratingEl = find('[data-cy="user-tagline-rating"], .user-tagline-rating, .user-rating, .cc-user-rating-component, .player-rating, .rating, [data-rating], rating, .user-link + strong, .user-link > strong');
+      const ratingText = ratingEl?.dataset.rating || root?.dataset.rating || text(ratingEl)
+        || text(root).match(/\(\s*(\d{3,4})\??\s*\)/)?.[1] || "";
+      const rating = Number(ratingText.match(/\b\d{3,4}\b/)?.[0]) || null;
+      const profile = nameEl?.getAttribute("href")?.match(/\/(?:member|@)\/([^/?#]+)/)?.[1];
+      const name = (nameEl?.dataset.username || root?.dataset.username || profile || text(nameEl))
+        .replace(/\s*\(\d{3,4}\??\)$/, "").slice(0, 48);
+      const clockRoot = document.querySelector(".clock-" + side + ", .rclock-" + side +
+        ', [data-cy="clock-' + side + '"], [data-clock-position="' + side + '"]') || find(".clock, .rclock");
+      const clockEl = clockRoot?.querySelector(".clock-time-monospace, .clock-time, .time, [data-time]") || clockRoot;
+      const clock = text(clockEl).replace(/\s/g, "").match(/\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,2})?/)?.[0] || "";
+      return { name, rating, clock };
+    }
+    return { you: row("bottom"), opponent: row("top") };
+  }
+
   function readState() {
     if (SITE === "Lichess") return readLichess();
     if (SITE === "Duolingo") return readDuolingo();
@@ -522,14 +693,16 @@
     }
     try {
       const res = readState();
-      if (!res) return;
+      if (!res) return forgetBoard();
       if (res.skip) {
+        forgetBoard();
         skipStreak++;
         return;
       }
       skipStreak = 0;
       const now = Date.now();
       if (res.diag) {
+        forgetBoard();
         if (res.diag.kind === "tab_hidden" || now - lastSent > 800) {
           lastSent = now;
           push(res.diag);
@@ -541,9 +714,13 @@
       s.gameId = gameId();
       s.gameResult = readResult(s.myColor);
       const key = `${s.site}|${s.gameId}|${s.gameResult}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
-      if (key !== lastKey || now - lastSent > 700) {
+      if (key !== lastKey) clearOverlay();
+      overlayBoard = s.coachBlocked ? null : { rect: res.rect, flipped: s.myColor === "b" };
+      if (key !== lastKey || now - lastSent > (useOverlay ? 190 : 390)) {
         lastKey = key;
         lastSent = now;
+        s.players = readPlayers();
+        s.id = ++syncId;
         push(s);
       }
     } catch (_) {}
@@ -561,7 +738,7 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      lastKey = "";
+      forgetBoard();
       if (wasSyncingGame) {
         wasSyncingGame = false;
         push({ kind: "tab_hidden" });
@@ -585,6 +762,7 @@
     pollMods();
   });
   window.addEventListener("pagehide", () => {
+    forgetBoard();
     if (wasSyncingGame) {
       wasSyncingGame = false;
       push({ kind: "tab_hidden" });
@@ -611,6 +789,8 @@
     syncNow();
     pollMods();
   });
+  window.addEventListener("scroll", scheduleSync, { capture: true, passive: true });
+  window.addEventListener("resize", scheduleSync);
   setInterval(syncNow, 220);
   setInterval(pollMods, 2500);
   syncNow();

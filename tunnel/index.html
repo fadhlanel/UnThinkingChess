@@ -30,12 +30,39 @@ header{height:78px;border-bottom:1px solid var(--edge)}
 #share,.primary{background:var(--paper);color:#121212;font-size:14px;font-weight:700}
 #share:hover,.primary:hover{background:#dcdcdc}
 main{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,33%);align-items:start;gap:clamp(24px,4vw,64px);padding:32px 0 38px}
-.play{width:min(100%,max(440px,100vh - 211px));justify-self:center}
-#board{width:100%;aspect-ratio:1;display:block;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #ffffff20}
+.play{width:min(100%,max(440px,100vh - 285px));justify-self:center;min-width:0}
+#board{width:100%;aspect-ratio:1;display:block;border-radius:2.3%;overflow:hidden;box-shadow:0 0 0 2px #303030}
+.seat{display:flex;align-items:center;gap:9px;min-width:0;height:50px;font-size:14px}
+#topSeat{margin-bottom:4px}#bottomSeat{margin-top:4px}
+.seat b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seat .side{margin:0;flex-shrink:0}
+.seat small{color:#aaa;font-size:13px;white-space:nowrap}
+.seat time{margin-left:auto;font-size:18px;line-height:1;font-weight:bold;letter-spacing:.2px;background:#202020;color:#c3c3c3;padding:7px 12px;border-radius:6px;min-width:82px;text-align:center;font-variant-numeric:tabular-nums}
+.seat.running time{color:#111;background:#f5f5f5}
+.seat.running time.low{color:white;background:#992c2c}
+#look{width:min(420px,94vw);padding:22px;text-align:left}
+#look .options{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0 15px}
+#look :is(.options button,label){display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #414141;font-size:14px;border-radius:8px}
+#look button[aria-pressed=true]{border-color:white;background:#252525}
+#look label{justify-content:space-between;color:#ccc}
+#look input[type=color]{width:32px;height:28px;padding:0;cursor:pointer;border:0;background:none}
+#look .sample{width:28px;height:28px;border-radius:4px}
+#look .piece{width:34px;height:34px}
+#look footer{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#look footer .primary{width:auto;padding:8px 24px;margin:0}
+.grade-badge{pointer-events:none}
+.grade-badge text{font:bold 21px system-ui,sans-serif;fill:white;paint-order:stroke;stroke:#0003;stroke-width:1.5px}
+.celebrate .medal{animation:pop .72s cubic-bezier(.2,.9,.32,1.4) both}
+.celebrate .halo{animation:pulse 1.15s cubic-bezier(.13,.55,.22,1) both}
+.celebrate .spark{animation:burst 1.25s ease-out both}
+@keyframes pop{0%{transform:scale(.2) rotate(-20deg)}55%{transform:scale(1.45) rotate(9deg)}100%{transform:none}}
+@keyframes pulse{0%{opacity:1;transform:scale(.4)}100%{opacity:0;transform:scale(4.5)}}
+@keyframes burst{0%{opacity:0;transform:translateY(-12px) scale(.3)}22%{opacity:1}100%{opacity:0;transform:translateY(var(--reach)) scale(.45) rotate(135deg)}}
+@media(prefers-reduced-motion:reduce){.celebrate *{animation:none!important}.spark,.halo{display:none}}
 .white{fill:white;stroke:#101010}
 .black{fill:#101010;stroke:#fafafa}
 .coords{font:bold 14px Space,sans-serif}
-.tools{margin-top:16px;font-size:14px;color:#ccc;flex-wrap:wrap}
+.tools{margin-top:6px;font-size:14px;color:#ccc;flex-wrap:wrap}
 .tools button{padding:8px 11px}
 .group{gap:2px}
 .segment{border:1px solid var(--edge);padding:3px;border-radius:10px;background:#151515}
@@ -116,7 +143,8 @@ main:not(.finished) .line{padding:10px 12px}
  .line{padding:12px}#scope{margin:18px 0}
  #share{padding:8px;font-size:13px}#conn{font-size:12px}
 }
-@media(max-width:435px){#share span{display:none}.tools .group>span{display:none}.brand{letter-spacing:-.7px}}
+@media(max-width:530px){.tools .group>span{display:none}.tools button{padding:7px}.segment button{padding:6px 8px}}
+@media(max-width:435px){#share span,.tools button span{display:none}.brand{letter-spacing:-.7px}.seat{height:44px;gap:7px}.seat time{font-size:16px;min-width:68px;padding:7px 8px}}
 @media(max-width:365px){
  .brand{font-size:15px;gap:4px}.logo{width:26px;height:26px}
  #conn{gap:5px;font-size:11px}header .row{gap:6px}
@@ -161,6 +189,12 @@ main:not(.finished) .line{padding:10px 12px}
     <use href="#base"/>
   </g>
   <symbol id="right" viewBox="0 0 24 24"><path d="M3 12H21M13 4L21 12L13 20"/></symbol>
+  <g id="cut-p"><circle cx="50" cy="30" r="16"/><path d="M41 46H59L63 67L73 77V86H27V77L37 67Z M30 76H70"/></g>
+  <path id="cut-r" d="M18 14H32V26H43V14H57V26H68V14H82V38L69 47V66L78 77V86H22V77L31 66V47L18 38Z M19 38H81M31 47H69M23 76H77"/>
+  <path id="cut-b" d="M50 9L74 41L59 59L65 70L77 77V86H23V77L35 70L41 59L26 41Z M41 59H59M25 77H75M61 24L47 42"/>
+  <path id="cut-n" d="M22 86V76L48 55L50 45L25 58L15 48L35 22V12L51 20L61 13L79 46L70 70L79 77V86Z M23 76H78M43 33H37M60 33L66 47L60 61"/>
+  <path id="cut-q" d="M14 23L35 43L50 12L65 43L86 23L68 64L69 71L80 79V86H20V79L31 71L32 64Z M33 64H68M30 72H70M50 34V51"/>
+  <g id="cut-k"><path d="M44 11H56V20H66V30H56V39H44V30H34V20H44Z"/><path d="M15 34L50 44L85 34L67 65V72L80 79V87H20V79L33 72V65Z M33 65H67M33 72H67"/></g>
 </defs>
 </svg>
 <header>
@@ -175,12 +209,18 @@ main:not(.finished) .line{padding:10px 12px}
 </form>
 <main hidden>
   <section class="play">
+    <div id="topSeat" class="seat"><i class="side dark"></i><b>Opponent</b><small></small><time>–:––</time></div>
     <svg id="board" viewBox="0 0 800 800" role="img" aria-label="Chessboard">
       <g id="squares"></g><g id="pieces" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"></g>
       <g id="arrows" stroke-linejoin="round"></g>
+      <g id="badge" class="grade-badge"></g>
     </svg>
+    <div id="bottomSeat" class="seat"><i class="side"></i><b>You</b><small></small><time>–:––</time></div>
     <div class="tools">
-      <button id="flip" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24"><path d="M3 10A9 9 0 0 1 19 6L21 9M21 3V9H15M21 14A9 9 0 0 1 5 18L3 15M3 21V15H9"/></svg>Flip board</button>
+      <div class="group">
+        <button id="flip" aria-label="Flip board" title="Flip board" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24"><path d="M3 10A9 9 0 0 1 19 6L21 9M21 3V9H15M21 14A9 9 0 0 1 5 18L3 15M3 21V15H9"/></svg><span>Flip</span></button>
+        <button id="customize" aria-label="Board and pieces" title="Board and pieces"><svg class="icon" viewBox="0 0 24 24"><path d="M3 6H9M13 6H21M3 17H14M18 17H21"/><circle cx="11" cy="6" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg><span>Style</span></button>
+      </div>
       <div class="group"><span>Arrows</span><div class="group segment" role="group" aria-label="Move arrows">
         <button data-arrows="off">Off</button><button data-arrows="one" aria-pressed="true">Selected</button><button data-arrows="all">All</button>
       </div></div>
@@ -214,6 +254,22 @@ main:not(.finished) .line{padding:10px 12px}
     <p id="scope"></p>
   </aside>
 </main>
+<dialog id="look" aria-labelledby="lookTitle">
+  <div class="row"><h2 id="lookTitle">Board and pieces</h2><button id="closeLook" aria-label="Close settings">✕</button></div>
+  <h3 class="kicker">Board</h3>
+  <div id="boards" class="options"></div>
+  <div class="options">
+    <label>Light squares<input type="color" id="light"></label>
+    <label>Dark squares<input type="color" id="dark"></label>
+  </div>
+  <h3 class="kicker">Pieces</h3>
+  <div id="sets" class="options"></div>
+  <div class="options">
+    <label>White<input type="color" id="white"></label>
+    <label>Black<input type="color" id="black"></label>
+  </div>
+  <footer><button id="resetLook">Reset to default</button><button class="primary" id="doneLook">Done</button></footer>
+</dialog>
 <dialog id="sharing">
   <div class="row"><h2>Share board</h2><button aria-label="Close" id="close">✕</button></div>
   <div id="qr"><!--QR--></div>
@@ -242,6 +298,105 @@ const make = (tag, text, cls) => {
   if (cls) el.className = cls;
   return el;
 };
+const boards = {
+  Mono:['#dedede','#707070'], Forest:['#ecefd4','#739553'],
+  Walnut:['#f0d9b5','#ae7957'], Ocean:['#d9e5ed','#597895']
+};
+const defaults = {light:boards.Mono[0], dark:boards.Mono[1], white:'#ffffff', black:'#101010', set:'classic'};
+const look = {...defaults};
+try {
+  const saved = JSON.parse(localStorage.getItem('chessLook'));
+  if(saved?.set === 'cut') look.set = 'cut';
+  for(const k of ['light','dark','white','black']) {
+    if(typeof saved?.[k]==='string' && /^#[0-9a-f]{6}$/i.test(saved[k])) look[k]=saved[k];
+  }
+} catch {}
+function contrast(hex) {
+  const c=parseInt(hex.slice(1),16);
+  return (c>>16)*.299+((c>>8)&255)*.587+(c&255)*.114 > 145 ? '#191919' : '#fafafa';
+}
+function pieceRef(type,set=look.set) {return '#'+(set==='cut'?'cut-':'')+type}
+function updateLook(changes) {
+  Object.assign(look, changes);
+  for (const input of document.querySelectorAll('#look input')) input.value=look[input.id];
+  for (const b of document.querySelectorAll('#boards button')) {
+    const [light,dark]=boards[b.dataset.board];
+    b.setAttribute('aria-pressed',light===look.light && dark===look.dark);
+  }
+  for (const b of document.querySelectorAll('#sets button')) {
+    b.setAttribute('aria-pressed',b.dataset.set===look.set);
+    b.querySelector('use').setAttribute('fill',look.white);
+    b.querySelector('use').setAttribute('stroke',contrast(look.white));
+  }
+  if(changes) {
+    try {localStorage.setItem('chessLook',JSON.stringify(look))} catch {}
+    drawBoard();
+  }
+}
+for (const [name,[light,dark]] of Object.entries(boards)) {
+  const b=make('button',name), sample=make('i','','sample');
+  sample.style.background=`conic-gradient(${dark} 25%,${light} 0 50%,${dark} 0 75%,${light} 0)`;
+  b.prepend(sample); b.dataset.board=name;
+  b.onclick=()=>updateLook({light,dark});
+  $('#boards').append(b);
+}
+for (const [set,name] of Object.entries({classic:'Classic',cut:'Geometric'})) {
+  const b=make('button',name);
+  b.insertAdjacentHTML('afterbegin',`<svg class="piece" viewBox="0 0 100 100" aria-hidden="true"><use href="${pieceRef('n',set)}" stroke-width="4" stroke-linejoin="round"/></svg>`);
+  b.dataset.set=set; b.onclick=()=>updateLook({set});
+  $('#sets').append(b);
+}
+for(const input of document.querySelectorAll('#look input')) input.oninput=()=>updateLook({[input.id]:input.value});
+$('#customize').onclick=()=>$('#look').showModal();
+$('#resetLook').onclick=()=>updateLook(defaults);
+$('#closeLook').onclick=$('#doneLook').onclick=()=>$('#look').close();
+updateLook();
+
+function renderPlayers(data) {
+  const turn = data.fen?.split(' ')[1];
+  for (const [index,seat] of [$('#topSeat'),$('#bottomSeat')].entries()) {
+    const mine = (index===1) !== flip;
+    const info = data.players?.[mine?'you':'opponent'];
+    const black = (data.my_color==='Black') === mine;
+    const active = !data.review?.outcome && turn===(black?'b':'w');
+    const role=mine?'You':'Opponent';
+    seat.querySelector('.side').classList.toggle('dark',black);
+    seat.querySelector('b').textContent=info?.name || role;
+    seat.querySelector('small').textContent=info?.rating ? '('+info.rating+')' : '';
+    seat.setAttribute('aria-label',role+', '+(black?'black':'white'));
+    const clock=seat.querySelector('time');
+    clock.textContent=info?.clock || '–:––';
+    clock.classList.toggle('low',/^0+:0\d([.,]|$)/.test(info?.clock));
+    seat.classList.toggle('running',active && !!info?.clock);
+  }
+}
+
+let lastBurst;
+function drawBadge(pos) {
+  const g=$('#badge'), grade=current.review?.badge;
+  const center=grade && pos[grade.square];
+  if(!showReview || !Array.isArray(center) || !Number.isInteger(grade.color)) {
+    g.replaceChildren();
+    g.removeAttribute('data-id');
+    return;
+  }
+  const [cx,cy]=center;
+  g.setAttribute('transform',`translate(${cx+30} ${cy-30})`);
+  if(g.dataset.id===String(grade.id)) return;
+  g.dataset.id=grade.id;
+  const color='#'+(grade.color&0xffffff).toString(16).padStart(6,'0');
+  const burst=grade.kind==='brilliant' && lastBurst!==grade.id;
+  if(burst) lastBurst=grade.id;
+  g.classList.toggle('celebrate',burst);
+  const sparks=burst ? Array.from({length:14},(_,i)=>`<g transform="rotate(${i*360/14})">
+    <path class="spark" fill="${i%2?'#fff':'#54ffdc'}" style="--reach:-${i%2?74:104}px;animation-delay:${i%3*42}ms"
+      d="M0 -12 Q1 -1 8 0 Q1 1 0 12 Q-1 1 -8 0 Q-1 -1 0 -12"/></g>`).join('') : '';
+  g.innerHTML=`${burst?'<circle class="halo" fill="none" stroke="#60ffdd" stroke-width="2" r="17"/>':''}${sparks}
+    <g class="medal"><circle r="18" cy="2" fill="#0007"/><circle r="18" fill="${color}" stroke="#fff7"/>
+    <text text-anchor="middle" y="7"></text><title></title></g>`;
+  g.querySelector('text').textContent=grade.symbol;
+  g.querySelector('title').textContent=grade.square+' · '+grade.kind;
+}
 function moveCode(line) {
   const m = (line?.uci || line?.mv || '').match(/([a-h][1-8])[x→ -]*([a-h][1-8])([qrbn])?/);
   return m ? [m[1], m[2], m[3]?.toUpperCase() || ''] : null;
@@ -257,14 +412,15 @@ function drawBoard() {
     const x=i%8*100, y=Math.floor(i/8)*100;
     pos[sq] = [x+50,y+50];
     const light=(i%8+Math.floor(i/8))%2===0;
-    const ink=light?'#444':'#f5f5f5';
-    squares += `<rect x="${x}" y="${y}" width="100" height="100" fill="${light?'#dedede':'#707070'}"/>`;
+    const fill=light?look.light:look.dark;
+    const ink=contrast(fill);
+    squares += `<rect x="${x}" y="${y}" width="100" height="100" fill="${fill}"/>`;
     if(x===0) squares+=`<text x="5" y="${y+16}" class="coords" fill="${ink}">${rank}</text>`;
     if(y===700) squares+=`<text x="${x+86}" y="795" class="coords" fill="${ink}">${file}</text>`;
     const ch = placement[idx];
     if(ch && /^[prnbqk]$/i.test(ch)){
-      const white=ch===ch.toUpperCase();
-      pieces+=`<use href="#${ch.toLowerCase()}" class="${white?'white':'black'}" color="${white?'white':'#101010'}" transform="translate(${x+4} ${y+4}) scale(.92)"/>`;
+      const fill=ch===ch.toUpperCase()?look.white:look.black;
+      pieces+=`<use href="${pieceRef(ch.toLowerCase())}" fill="${fill}" stroke="${contrast(fill)}" color="${fill}" transform="translate(${x+4} ${y+4}) scale(.92)"/>`;
     }
   }
   const lines = current.lines || [];
@@ -287,12 +443,14 @@ function drawBoard() {
   $('#squares').innerHTML=squares;
   $('#pieces').innerHTML=pieces;
   $('#arrows').innerHTML=arrows;
+  drawBadge(pos);
+  renderPlayers(current);
   $('#board').setAttribute('aria-label', 'Chessboard, '+(reverse?'black':'white')+' at bottom. '+(results[current.review?.outcome] || $('#move').textContent));
 }
 function selectLine(i) {
   selected=i;
   const line=current.lines?.[i], code=moveCode(line);
-  $('#heading').textContent=i===0?'Best move':'Selected move';
+  $('#heading').textContent=i===0?(current.engine?.startsWith('Human Auto')?'Human pick':'Best move'):'Selected move';
   $('#move').replaceChildren();
   if (code) {
     $('#move').innerHTML=arrowIcon;
@@ -319,7 +477,7 @@ function renderReview(data) {
   $('main').classList.toggle('finished',finished);
   $('#candidates').hidden = finished;
   $('.eval').hidden = finished;
-  $('.tools .group').hidden = finished;
+  $('.tools > .group:last-child').hidden = finished;
   $('#review').hidden = !review || !data.fen;
   $('#reviewToggle').hidden = finished;
   $('#reviewToggle').setAttribute('aria-checked',String(showReview));
@@ -352,6 +510,7 @@ $('#reviewToggle').onclick=()=>{
   showReview = !showReview;
   try {localStorage.setItem('showMoveReview',showReview?'on':'off')} catch {}
   renderReview(current);
+  drawBoard();
 };
 function render(data) {
   const lines=data.review?.outcome ? [] : data.lines||[];
@@ -437,9 +596,10 @@ async function poll() {
       return askPin('Session changed. Enter the new PIN.');
     }
     if(!r.ok) throw Error();
-    const data=await r.json(), signature=JSON.stringify(data);
+    const data=await r.json(), signature=JSON.stringify({...data,players:undefined});
     connection(data.review?.outcome?'Finished':data.fen?'In progress':'Connected',!!data.fen);
     if(last!==signature) {render(data);last=signature}
+    else {current.players=data.players;renderPlayers(current)}
     setTimeout(poll,400);
   } catch {
     connection('Offline');

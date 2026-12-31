@@ -53,14 +53,34 @@ fn is_any_book_move(pb: &Position, mv: Move) -> bool {
 }
 
 
+#[derive(Clone)]
+pub struct Grade {
+    pub to: u8,
+    pub kind: &'static str,
+    pub symbol: &'static str,
+    pub color: u32,
+    #[cfg(windows)]
+    pub at: std::time::Instant,
+    id: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct Review {
     pub counts: ClassCounts,
     pub outcome: Option<&'static str>,
+    pub badge: Option<Grade>,
     reason: &'static str,
     last: String,
     total: u32,
     loss: f64,
+    opponent_total: u32,
+    opponent_loss: f64,
+}
+
+fn accuracy(total: u32, loss: f64) -> i32 {
+    if total == 0 { return 100; }
+    let avg = loss / total as f64;
+    (103.1668 * (-0.04354 * avg).exp() - 3.1669).round().clamp(0.0, 100.0) as i32
 }
 
 impl Review {
@@ -68,19 +88,34 @@ impl Review {
         self.counts = ClassCounts::default();
         self.total = 0;
         self.loss = 0.0;
+        self.opponent_loss = 0.0;
+        self.opponent_total = 0;
+        self.badge = None;
         self.last.clear();
     }
 
     pub fn accuracy(&self) -> i32 {
-        if self.total == 0 { return 100; }
-        let avg = self.loss / self.total as f64;
-        (103.1668 * (-0.04354 * avg).exp() - 3.1669).round().clamp(0.0, 100.0) as i32
+        accuracy(self.total, self.loss)
+    }
+
+    // Weight the player's rating most. Phase in the observed accuracy gap only
+    // after three rated moves on each side, capping its impact at 200 points.
+    pub fn adaptive_level(&self, fallback: i32, [mine, theirs]: [Option<i32>; 2]) -> i32 {
+        let base = mine.unwrap_or(fallback);
+        let gap = (theirs.unwrap_or(base) - base).clamp(-600, 600);
+        let samples = self.total.min(self.opponent_total).saturating_sub(2).min(8) as i32;
+        let diff = self.accuracy() - accuracy(self.opponent_total, self.opponent_loss);
+        let adjustment = (diff * 8).clamp(-200, 200) * samples / 8;
+        ((base + gap / 4 + adjustment).clamp(200, 2000) + 25) / 50 * 50
     }
 
     pub fn json(&self) -> Value {
         let c = &self.counts;
         json!({
             "outcome": self.outcome, "reason": self.reason, "last": self.last,
+            "badge": self.badge.as_ref().map(|g| json!({
+                "id":g.id, "square":chess::sq_name(g.to), "kind":g.kind, "symbol":g.symbol, "color":g.color
+            })),
             "accuracy": (self.total > 0).then(|| self.accuracy()), "total": self.total,
             "counts": {
                 "brilliant": c.brilliant, "great": c.great, "best": c.best, "book": c.book,
@@ -119,7 +154,6 @@ pub struct Game {
 
 pub struct Played {
     pub by: Color,
-    pub mv: Move,
     pub text: String,
     pub grade: Option<(&'static str, &'static str, u32, f64)>,
 }
@@ -201,6 +235,7 @@ impl Game {
         let mut played = None;
         let mut next = pos.clone();
         if different && self.review.outcome.is_none() {
+            self.review.badge = None;
             if let Some(pb) = &self.position {
                 if let Some(mv) = pb.legal_moves().into_iter().find(|&mv| pb.make_move(mv).sq == pos.sq) {
                     // The browser only supplies placement and turn. Keep the en passant
@@ -208,10 +243,23 @@ impl Game {
                     next.ep = pb.make_move(mv).ep;
                     let text = chess::describe_move(pb, mv);
                     let grade = grade(engine, pb, pos, mv, &self.lines);
-                    if let Some((key, _, _, loss)) = grade {
-                        if pb.turn == me { self.review.record(key, loss, &text); }
+                    if let Some((key, symbol, color, loss)) = grade {
+                        use std::sync::atomic::{AtomicUsize, Ordering};
+                        static NEXT: AtomicUsize = AtomicUsize::new(1);
+                        self.review.badge = Some(Grade {
+                            to: mv.to, kind: key, symbol, color,
+                            #[cfg(windows)]
+                            at: std::time::Instant::now(),
+                            id: NEXT.fetch_add(1, Ordering::Relaxed),
+                        });
+                        if pb.turn == me {
+                            self.review.record(key, loss, &text);
+                        } else {
+                            self.review.opponent_total += 1;
+                            self.review.opponent_loss += loss;
+                        }
                     }
-                    played = Some(Played { by: pb.turn, mv, text, grade });
+                    played = Some(Played { by: pb.turn, text, grade });
                 }
             }
         }
@@ -241,6 +289,65 @@ mod tests {
 
     fn top(uci: &str) -> Line {
         Line { mv: Move::from_uci(uci).unwrap(), rank: 1, cp: Some(0), mate: None, win: 50., pv: vec![] }
+    }
+
+    #[test]
+    fn adaptive_strength_uses_both_ratings_and_observed_accuracy() {
+        let mut review = Review::default();
+        let ratings = [Some(1200), Some(1600)];
+        assert_eq!(review.adaptive_level(1000,[None,None]),1000);
+        assert_eq!(review.adaptive_level(1000,ratings),1300);
+        review.total = 2;
+        review.opponent_total = 2;
+        review.loss = 40.;
+        assert_eq!(review.adaptive_level(1000,ratings),1300);
+        review.total = 10;
+        review.opponent_total = 10;
+        review.loss = 200.;
+        assert_eq!(review.adaptive_level(1000,ratings),1100);
+        review.loss = 0.;
+        review.opponent_loss = 200.;
+        assert_eq!(review.adaptive_level(1000,ratings),1500);
+        assert_eq!(review.adaptive_level(1000,[Some(2300),None]),2000);
+        review.clear_counts();
+        assert_eq!(review.adaptive_level(1000,ratings),1300);
+    }
+
+    #[test]
+    fn human_candidates_keep_decisive_moves_and_the_original_review_order() {
+        let original = vec![top("e2e4"),top("d2d4")];
+        let mut displayed = original.clone();
+        crate::engine::human_order(&mut displayed,800,0);
+        assert_eq!(displayed[0].mv.uci(),"d2d4");
+        assert_eq!(original[0].mv.uci(),"e2e4");
+        displayed[1].win = 20.;
+        crate::engine::human_order(&mut displayed,200,0);
+        assert_eq!(displayed[0].mv.uci(),"d2d4");
+        displayed[0].mate = Some(2);
+        displayed[1].win = 50.;
+        crate::engine::human_order(&mut displayed,200,0);
+        assert_eq!(displayed[0].mate,Some(2));
+    }
+
+    #[test]
+    fn brilliant_badge_identifies_the_destination_once_per_move() {
+        let mut game = Game::default();
+        let e = engine();
+        let start = Position::from_fen("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+        let mut sacrifice = top("d1d7");
+        sacrifice.win = 78.;
+        let after = start.make_move(sacrifice.mv);
+        game.observe(&start, Color::White, "a", "", &e);
+        game.lines = vec![sacrifice, top("d1c2")];
+        game.observe(&after, Color::White, "a", "", &e);
+        let badge = game.review.json()["badge"].clone();
+        assert_eq!(badge["kind"], "brilliant");
+        assert_eq!(badge["square"], "d7");
+        assert_eq!(badge["symbol"], "!!");
+        game.observe(&after, Color::White, "a", "", &e);
+        assert_eq!(game.review.json()["badge"],badge);
+        game.observe(&after, Color::White, "b", "", &e);
+        assert!(game.review.badge.is_none());
     }
 
     #[test]
@@ -274,6 +381,7 @@ mod tests {
         game.observe(&a, me, "1", "", &e);
         game.lines = vec![top("e7e5")];
         game.observe(&b, me, "1", "", &e);
+        assert_eq!(game.review.json()["badge"]["square"],"e5");
         game.observe(&b, me, "1", "0-1", &e);
         game.observe(&b, me, "1", "", &e);
         assert_eq!(game.review.outcome, Some("loss"));

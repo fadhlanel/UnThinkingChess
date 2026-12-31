@@ -58,7 +58,18 @@ async function relay(msg) {
         body,
         cache: "no-store",
       });
-      if (r.ok) return;
+      if (r.ok) {
+        // Release a fallback native host once HTTP is back, including after updates.
+        if (nat) {
+          try { nat.disconnect(); } catch (_) {}
+          nat = null;
+        }
+        if (msg.kind === "dom_sync" && r.status === 200) {
+          const { overlay, badge } = await r.json();
+          return { overlay, badge };
+        }
+        return;
+      }
     } catch (_) {}
   }
   const n = getNat();
@@ -82,7 +93,11 @@ api.runtime.onConnect.addListener((port) => {
       pushModsToPort(port);
       return;
     }
-    relay(msg);
+    relay(msg).then((result) => {
+      if (msg?.kind === "dom_sync") {
+        port.postMessage({ kind: "overlay", id: msg.id, ...result });
+      }
+    }).catch(() => {}); // tab closed
   });
 });
 
@@ -92,6 +107,6 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (!msg || (msg.kind !== "dom_sync" && msg.kind !== "dom_diag" && msg.kind !== "tab_hidden" && msg.kind !== "tab_ping")) return false;
-  relay(msg).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
+  relay(msg).then((result) => sendResponse({ ok: true, ...result })).catch(() => sendResponse({ ok: false }));
   return true;
 });

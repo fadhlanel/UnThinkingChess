@@ -197,6 +197,7 @@ extern "system" {
     pub fn ReleaseCapture() -> BOOL;
     pub fn TrackMouseEvent(lpEventTrack: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn SetTimer(hWnd: HWND, nIDEvent: usize, uElapse: UINT, lpTimerFunc: *mut c_void) -> usize;
+    pub fn KillTimer(hWnd: HWND, nIDEvent: usize) -> BOOL;
     pub fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: *const u16) -> HCURSOR;
     pub fn GetSystemMetrics(nIndex: i32) -> i32;
     pub fn GetDC(hWnd: HWND) -> HDC;

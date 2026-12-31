@@ -1,275 +1,405 @@
-use crate::{chess, display, engine};
-use sdl2::{event::Event, keyboard::Keycode, pixels::Color, rect::Rect};
+use crate::{chess, display, engine, theme};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::sync::{atomic::{AtomicI32, Ordering}, Mutex};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Method, Response, Server};
 
-static LEVEL: AtomicI32 = AtomicI32::new(1600);
+mod draw;
+mod panel;
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Settings {
+    level: i32,
+    adaptive: bool,
+    classification: bool,
+    depth: i32,
+    theme: usize,
+    arrows: bool,
+    opponent: bool,
+    best_only: bool,
+    eval: bool,
+    pv: bool,
+    colors: [Option<u32>; 3],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            level: 1600,
+            adaptive: true,
+            classification: true,
+            depth: 8,
+            theme: 0,
+            arrows: true,
+            opponent: false,
+            best_only: false,
+            eval: true,
+            pv: false,
+            colors: [None; 3],
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        let root = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+        Some(root.join("unthinkingchess/settings.json"))
+    }
+
+    fn load() -> Self {
+        let mut settings: Self = Self::path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        if !engine::LEVELS.contains(&settings.level) {
+            settings.level = 1600;
+        }
+        if settings.level == 0 {
+            settings.adaptive = false;
+        }
+        settings.depth = settings.depth.clamp(5, 10);
+        settings.theme %= theme::THEMES.len();
+        settings
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        if let Some(path) = Self::path() {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+
+    fn palette(&self, my_turn: bool) -> [u32; 3] {
+        theme::arrow_palette(self.theme, "", self.colors, my_turn)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Board {
     fen: String,
     black: bool,
-    id: String,
+    site: String,
+    game_id: String,
     result: String,
 }
-static BOARD: Mutex<Option<(Board, Instant)>> = Mutex::new(None);
-static RESULT: Mutex<Value> = Mutex::new(Value::Null);
 
-fn snapshot() -> Value {
-    let level = LEVEL.load(Ordering::Relaxed);
-    let mut result = RESULT.lock().unwrap().clone();
-    if result["level"] != level && result["review"]["outcome"].is_null() {
-        result = json!({"status":"Waiting for board"});
-    }
-    result["engine"] = json!(engine::label(level));
-    result
+#[derive(Clone, PartialEq)]
+struct Search {
+    board: Board,
+    level: i32,
+    depth: i32,
+    reset: u64,
+    ratings: Option<[Option<i32>; 2]>,
 }
 
-fn state() -> String { snapshot().to_string() }
+#[derive(Default)]
+struct Session {
+    settings: Settings,
+    paused: bool,
+    reset: u64,
+    board: Option<(Board, Instant)>,
+    players: Value,
+    result: Option<(Search, Value)>,
+}
+
+static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| Mutex::new(Session::default()));
+
+impl Session {
+    fn search(&self) -> Option<Search> {
+        let (board, seen) = self.board.as_ref()?;
+        if self.paused || seen.elapsed() >= Duration::from_secs(12) {
+            return None;
+        }
+        Some(Search {
+            board: board.clone(),
+            level: self.settings.level,
+            depth: self.settings.depth,
+            reset: self.reset,
+            ratings: self.settings.adaptive.then(|| engine::ratings(&self.players)),
+        })
+    }
+
+    // Never attach a previous search to a new position, player or game.
+    fn snapshot(&self) -> Value {
+        let search = self.search();
+        let mut data = match &self.result {
+            Some((key, data)) if search.as_ref() == Some(key) => data.clone(),
+            Some((key, data))
+                if search.is_none()
+                    && !self.paused
+                    && key.reset == self.reset
+                    && data["review"]["outcome"].is_string() =>
+            {
+                data.clone()
+            }
+            _ if self.paused => json!({"status":"Paused"}),
+            _ if search.is_some() => json!({"status":"Analysing position…"}),
+            _ => json!({"status":"Waiting for board"}),
+        };
+        data["tab_active"] = json!(search.is_some());
+        if search.is_some() || data["review"]["outcome"].is_string() {
+            data["players"] = self.players.clone();
+        }
+        if !data["fen"].is_string() {
+            if let Some(job) = &search {
+                data["fen"] = json!(job.board.fen);
+                data["my_color"] = json!(if job.board.black { "Black" } else { "White" });
+            }
+        }
+        let level = data["level"].as_i64().map_or(self.settings.level, |v| v as i32);
+        data["engine"] =
+            json!(if self.settings.adaptive { format!("Human Auto {level}") } else { engine::label(level) });
+        data["arrow_colors"] = json!(self.settings.colors);
+        data
+    }
+
+    fn sync(&mut self, msg: &Value, mode: usize) -> Value {
+        match msg["kind"].as_str() {
+            Some("tab_hidden" | "dom_diag") => self.board = None,
+            Some("dom_sync") => {
+                self.board =
+                    msg["fen"].as_str().filter(|fen| !fen.is_empty() && msg["coachBlocked"] != true).map(|fen| {
+                        (
+                            Board {
+                                fen: fen.to_owned(),
+                                black: msg["myColor"] == "b",
+                                site: msg["site"].as_str().unwrap_or_default().to_owned(),
+                                game_id: msg["gameId"].as_str().unwrap_or_default().to_owned(),
+                                result: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
+                            },
+                            Instant::now(),
+                        )
+                    });
+                self.players = if self.board.is_some() { display::players(msg) } else { Value::Null };
+                let data = self.snapshot();
+                let mut arrows = Vec::new();
+                let my_turn = data["my_turn"] == true;
+                if mode == 0
+                    && self.settings.arrows
+                    && data["tab_active"] == true
+                    && (my_turn || self.settings.opponent)
+                    && data["review"]["outcome"].is_null()
+                {
+                    let colors = self.settings.palette(my_turn);
+                    let limit = if self.settings.best_only { 1 } else { 3 };
+                    if let Some(rows) = data["lines"].as_array() {
+                        for (row, color) in rows.iter().zip(colors).take(limit) {
+                            arrows.push(json!({"uci":row["mv"], "color":color}));
+                        }
+                    }
+                }
+                let badge = if mode == 0 && data["tab_active"] == true && self.settings.classification {
+                    &data["review"]["badge"]
+                } else {
+                    &Value::Null
+                };
+                return json!({"overlay": arrows, "badge":badge});
+            }
+            _ => {}
+        }
+        json!({})
+    }
+}
+
+fn state() -> String {
+    SESSION.lock().unwrap().snapshot().to_string()
+}
 
 fn receive(server: Server) {
     for mut req in server.incoming_requests() {
         let body = match (req.method().clone(), req.url().to_owned().as_str()) {
             (Method::Post, "/unchess-local/dom") => {
                 let msg: Value = serde_json::from_reader(req.as_reader().take(65536)).unwrap_or_default();
-                let mut board = BOARD.lock().unwrap();
-                match msg["kind"].as_str() {
-                    Some("tab_hidden") => *board = None,
-                    Some("dom_sync") => {
-                        *board = msg["fen"].as_str()
-                            .filter(|_| msg["coachBlocked"] != true)
-                            .map(|fen| (Board {
-                                fen: fen.to_owned(),
-                                black: msg["myColor"] == "b",
-                                id: format!("{}/{}", msg["site"].as_str().unwrap_or_default(),
-                                    msg["gameId"].as_str().unwrap_or_default()),
-                                result: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
-                            }, Instant::now()));
-                    }
-                    _ => {}
-                }
-                "{}".into()
+                SESSION.lock().unwrap().sync(&msg, display::mode()).to_string()
             }
             (Method::Get, "/unchess-local/status") => state(),
+            (Method::Get, "/unchess-local/theme") => {
+                theme::to_json(&theme::get(SESSION.lock().unwrap().settings.theme), 100, 100, "")
+            }
             (Method::Get, "/unchess-local/mods") => r#"{"mods":[]}"#.into(),
-            _ => { let _ = req.respond(Response::empty(404)); continue; }
+            _ => {
+                let _ = req.respond(Response::empty(404));
+                continue;
+            }
         };
-        let _ = req.respond(Response::from_string(body)
-            .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap()));
+        let _ = req.respond(
+            Response::from_string(body)
+                .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap()),
+        );
     }
 }
 
 fn analyze() {
     let mut previous = None;
     let mut game = crate::review::Game::default();
+    let mut reset = 0;
     loop {
         std::thread::sleep(Duration::from_millis(80));
-        let level = LEVEL.load(Ordering::Relaxed);
-        let board = BOARD.lock().unwrap().clone()
-            .filter(|(_, t)| t.elapsed().as_secs() < 12)
-            .map(|(board, _)| (board, level));
-        if board == previous { continue; }
-        previous = board.clone();
-        let Some((board, _)) = board else {
-            if game.review.outcome.is_none() { *RESULT.lock().unwrap() = Value::Null; }
+        let next = SESSION.lock().unwrap().search();
+        if next == previous {
+            continue;
+        }
+        previous = next.clone();
+        let Some(search) = next else {
             continue;
         };
-        let Some(pos) = chess::Position::from_fen(&board.fen) else { continue };
-        let black = board.black;
-        let me = if black { chess::Color::Black } else { chess::Color::White };
+        if search.reset != reset {
+            game.review.clear_counts();
+            reset = search.reset;
+        }
+        let board = &search.board;
+        let Some(pos) = chess::Position::from_fen(&board.fen) else {
+            continue;
+        };
+        let level = search.level;
+        let me = if board.black { chess::Color::Black } else { chess::Color::White };
         let kind = if level == 0 { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin };
         let engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
-        let (depth, ms) = engine::limits(level, 8);
-        game.observe(&pos, me, &board.id, &board.result, &engine);
+        game.observe(&pos, me, &format!("{}/{}", board.site, board.game_id), &board.result, &engine);
+        let level = search.ratings.map_or(level, |r| game.review.adaptive_level(level, r));
+        let (depth, ms) = engine::limits(level, search.depth);
         let finished = game.review.outcome.is_some();
         let lines = if finished { Vec::new() } else { engine.search(&pos, depth, ms) };
-        game.lines = if !lines.is_empty() && depth < 7 {
-            engine.search(&pos, 7, 450)
-        } else { lines.clone() };
-        let rows: Vec<_> = lines.iter().map(|l| json!({
-            "mv": l.mv.uci(), "eval": chess::format_eval(l.cp, l.mate),
-            "pv": l.pv.iter().skip(1).take(3).map(|m| m.uci()).collect::<Vec<_>>().join(" ")
-        })).collect();
-        let status = if !rows.is_empty() { "Live" } else if finished {
+        let mut candidates = lines.clone();
+        if search.ratings.is_some() {
+            engine::human_order(&mut candidates, level, pos.hash());
+        }
+        let rows: Vec<_> = candidates
+            .iter()
+            .map(|l| {
+                json!({
+                    "mv": l.mv.uci(), "label": chess::describe_move(&pos, l.mv),
+                    "eval": chess::format_eval(l.cp, l.mate), "win": l.win.round() as i32,
+                    "pv": l.pv.iter().skip(1).take(3).map(|m| m.uci()).collect::<Vec<_>>().join(" ")
+                })
+            })
+            .collect();
+        let status = if !rows.is_empty() {
+            "Live"
+        } else if finished {
             "Game over"
-        } else { "Stockfish unavailable" };
+        } else if level == 0 {
+            "Stockfish unavailable"
+        } else {
+            "No legal moves"
+        };
         let win = lines.first().map_or(50.0, |l| l.win);
-        *RESULT.lock().unwrap() = json!({
-            "review":game.review.json(), "level":level, "status":status, "fen":pos.to_fen(), "tab_active":true,
-            "my_color":if black { "Black" } else { "White" },
+        let data = json!({
+            "review":game.review.json(), "level":level, "status":status, "fen":pos.to_fen(),
+            "site":board.site, "my_turn":pos.turn == me, "my_color":if board.black { "Black" } else { "White" },
             "eval_pct":if pos.turn == chess::Color::White { win } else { 100.0-win },
             "best_move":rows.first().map(|r| &r["mv"]), "eval":rows.first().map(|r| &r["eval"]),
             "lines":rows
         });
+        SESSION.lock().unwrap().result = Some((search, data));
+        // The extra review pass must not delay the live arrows.
+        game.lines = if !lines.is_empty() && depth < 7 { engine.search(&pos, 7, 450) } else { lines };
     }
-}
-
-type Canvas = sdl2::render::Canvas<sdl2::video::Window>;
-use fontdue::Font;
-use sdl2::pixels::PixelFormatEnum;
-use sdl2::render::BlendMode;
-
-const PAPER: Color = Color::RGB(246, 246, 246);
-const INK: Color = Color::RGB(14, 14, 14);
-const MUTED: Color = Color::RGB(175, 175, 175);
-
-fn label(canvas: &mut Canvas, font: &Font, text: &str, size: f32, color: Color,
-         rect: Rect, centered: bool) -> Result<(), String> {
-    if text.is_empty() { return Ok(()); }
-    let w = rect.width() as usize;
-    let h = rect.height() as usize;
-    let mut pixels = vec![0u8; w*h*4];
-    let width: f32 = text.chars().map(|c| font.metrics(c, size).advance_width).sum();
-    let mut pen = if centered { (w as f32 - width).max(0.0) / 2.0 } else { 0.0 };
-    let baseline = (h as f32 * 0.5 + size * 0.35).round() as i32;
-    for ch in text.chars() {
-        if pen >= w as f32 { break; }
-        let (m, coverage) = font.rasterize(ch, size);
-        let x0 = pen.round() as i32 + m.xmin;
-        let y0 = baseline - m.height as i32 - m.ymin;
-        for (i, alpha) in coverage.into_iter().enumerate() {
-            let x = x0 + (i % m.width) as i32;
-            let y = y0 + (i / m.width) as i32;
-            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { continue; }
-            let offset = (y as usize*w + x as usize)*4;
-            pixels[offset..offset+4].copy_from_slice(&[color.r, color.g, color.b, alpha]);
-        }
-        pen += m.advance_width;
-    }
-    let creator = canvas.texture_creator();
-    let mut texture = creator.create_texture_static(PixelFormatEnum::RGBA32, rect.width(), rect.height())
-        .map_err(|e| e.to_string())?;
-    texture.set_blend_mode(BlendMode::Blend);
-    texture.update(None, &pixels, w*4).map_err(|e| e.to_string())?;
-    canvas.copy(&texture, None, rect)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Action { Level(i32), Display(usize), Close }
-
-fn buttons() -> Vec<(Action, Rect, String)> {
-    let mut buttons = Vec::new();
-    for (i, level) in engine::LEVELS.into_iter().enumerate() {
-        let rect = Rect::new(20+(i%5) as i32*78, 145+(i/5) as i32*39,
-                             if level == 0 {384} else {72}, 33);
-        let name = if level == 0 { "Stockfish".to_owned() } else { level.to_string() };
-        buttons.push((Action::Level(level),rect,name));
-    }
-    for (i, name) in display::LABELS.iter().enumerate() {
-        buttons.push((Action::Display(i),Rect::new(20+i as i32*130,296,124,36),name.to_string()));
-    }
-    buttons.push((Action::Close,Rect::new(370,12,34,30),"×".into()));
-    buttons
 }
 
 pub fn run() -> Result<(), String> {
+    SESSION.lock().unwrap().settings = Settings::load();
     let server = Server::http("127.0.0.1:47821").map_err(|e| e.to_string())?;
     std::thread::spawn(move || receive(server));
     std::thread::spawn(analyze);
-    let sdl = sdl2::init()?;
-    let video = sdl.video()?;
-    let window = video.window("UnThinkingChess", 424, 378).position_centered()
-        .borderless().always_on_top().build().map_err(|e| e.to_string())?;
-    let mut canvas = window.into_canvas().present_vsync().build().map_err(|e| e.to_string())?;
-    let regular = Font::from_bytes(display::REGULAR, Default::default()).map_err(|e| e.to_string())?;
-    let bold = Font::from_bytes(display::BOLD, Default::default()).map_err(|e| e.to_string())?;
-    let mut events = sdl.event_pump()?;
-    let controls = buttons();
-    let mut note = String::new();
-    let mut last = Value::Null;
-    let mut hovered = None;
-    let mut dirty = true;
-    let mut drag = None;
-    loop {
-        for event in events.poll_iter() {
-            let action = match event {
-                Event::Quit { .. } | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => return Ok(()),
-                Event::Window { .. } => { dirty = true; continue; }
-                Event::MouseButtonUp { .. } => { drag = None; continue; }
-                Event::MouseMotion { x, y, .. } => {
-                    if let Some((dx, dy)) = drag {
-                        let (wx,wy) = canvas.window().position();
-                        use sdl2::video::WindowPos::Positioned;
-                        canvas.window_mut().set_position(Positioned(wx+x-dx),Positioned(wy+y-dy));
-                    }
-                    continue;
-                }
-                Event::MouseButtonDown { x, y, mouse_btn: sdl2::mouse::MouseButton::Left, .. } => {
-                    let Some((action,_,_)) = controls.iter().find(|(_,r,_)| r.contains_point((x,y))) else {
-                        if y < 50 { drag = Some((x,y)); }
-                        continue;
-                    };
-                    *action
-                }
-                _ => continue,
-            };
-            dirty = true;
-            match action {
-                Action::Close => return Ok(()),
-                Action::Level(value) => LEVEL.store(value, Ordering::Relaxed),
-                Action::Display(target) => {
-                    note.clear();
-                    match display::select(target, state) {
-                        Ok(Some(url)) => {
-                            let copied = video.clipboard().set_clipboard_text(&url).is_ok();
-                            note = if copied { format!("{url}   ·   Copied") } else { url.clone() };
-                            if std::process::Command::new("xdg-open").arg(&url).spawn().is_err() {
-                                note = format!("Open {url}");
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => note = error,
-                    }
-                }
-            }
-        }
-        let cursor = events.mouse_state();
-        let hover = controls.iter().find(|(_,r,_)| r.contains_point((cursor.x(),cursor.y()))).map(|b| b.0);
-        let data = snapshot();
-        if dirty || data != last || hover != hovered {
-            hovered = hover;
-            dirty = false;
-            let field = |key: &str| data[key].as_str().unwrap_or("—");
-            canvas.set_draw_color(INK);
-            canvas.clear();
-            label(&mut canvas,&bold,"UnThinkingChess",22.,PAPER,Rect::new(20,10,260,34),false)?;
-            canvas.set_draw_color(Color::RGB(30,30,30));
-            canvas.fill_rect(Rect::new(20,54,384,50))?;
-            let status = if display::mode() == 0 && data["best_move"].is_string() {
-                format!("{}    ·    {}",field("best_move"),field("eval"))
-            } else { field("status").to_owned() };
-            label(&mut canvas,&bold,&status,16.,PAPER,Rect::new(31,54,235,50),false)?;
-            label(&mut canvas,&regular,field("engine"),15.,MUTED,Rect::new(277,54,125,50),true)?;
-            label(&mut canvas,&bold,"HUMAN ELO",13.,MUTED,Rect::new(20,111,280,31),false)?;
-            label(&mut canvas,&bold,"DISPLAY",13.,MUTED,Rect::new(20,262,280,31),false)?;
-            for (action,rect,title) in &controls {
-                let active = match *action {
-                    Action::Level(value) => value == LEVEL.load(Ordering::Relaxed),
-                    Action::Display(mode) => mode == display::mode(),
-                    Action::Close => false,
-                };
-                let bg = if active { PAPER } else if hover == Some(*action) { Color::RGB(63,63,63) }
-                    else { Color::RGB(35,35,35) };
-                canvas.set_draw_color(bg);
-                canvas.fill_rect(*rect)?;
-                label(&mut canvas,&bold,title,15.,if active { INK } else { PAPER },*rect,true)?;
-            }
-            let hint = if note.is_empty() { "Drag title to move   ·   Esc to close" } else { &note };
-            label(&mut canvas,&regular,hint,14.,MUTED,Rect::new(20,338,384,32),false)?;
-            canvas.present();
-            last = data;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    panel::run()
 }
 
-#[test]
-fn distinct_selectors() {
-    let controls = buttons();
-    assert_eq!(controls.len(), 15);
-    for (i,(_,rect,_)) in controls.iter().enumerate() {
-        assert!(controls[..i].iter().all(|(_,other,_)| !other.has_intersection(*rect)));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game() -> (Session, Value) {
+        let mut session = Session::default();
+        let msg = json!({"kind":"dom_sync", "fen":"8/8/8/8/8/8/4P3/4K2k w - - 0 1",
+            "gameId":"one", "myColor":"w", "site":"Lichess"});
+        assert_eq!(session.sync(&msg, 0)["overlay"], json!([]));
+        session.result = Some((
+            session.search().unwrap(),
+            json!({
+                "my_turn":true, "lines":[{"mv":"e2e4"},{"mv":"e2e3"},{"mv":"e1d1"}]
+            }),
+        ));
+        (session, msg)
+    }
+
+    #[test]
+    fn only_matching_live_positions_get_arrows() {
+        let (mut session, msg) = game();
+        assert_eq!(session.sync(&msg, 0)["overlay"].as_array().unwrap().len(), 3);
+        for (key, val) in [
+            ("gameId", "two"),
+            ("myColor", "b"),
+            ("site", "Chess.com"),
+            ("fen", "8/8/8/8/4P3/8/8/4K2k b - - 0 1"),
+            ("gameResult", "1-0"),
+        ] {
+            let mut changed = msg.clone();
+            changed[key] = json!(val);
+            assert_eq!(session.sync(&changed, 0)["overlay"], json!([]));
+        }
+        session.sync(&msg, 0);
+        session.board.as_mut().unwrap().1 -= Duration::from_secs(13);
+        assert_eq!(session.snapshot()["tab_active"], false);
+        for kind in ["tab_hidden", "dom_diag"] {
+            session.sync(&msg, 0);
+            session.sync(&json!({"kind":kind}), 0);
+            assert!(session.search().is_none());
+        }
+        let mut blocked = msg.clone();
+        blocked["coachBlocked"] = json!(true);
+        assert_eq!(session.sync(&blocked, 0)["overlay"], json!([]));
+        assert!(session.search().is_none());
+    }
+
+    #[test]
+    fn clock_ticks_do_not_repeat_search_and_badges_only_reach_overlay() {
+        let (mut session, mut msg) = game();
+        let badge = json!({"square":"e4", "kind":"brilliant", "symbol":"!!", "color":0x1BACA6, "id":3});
+        session.result.as_mut().unwrap().1["review"] = json!({"badge":badge});
+        for clock in ["5:00", "4:59"] {
+            msg["players"] = json!({"you":{"name":"棋手","clock":clock}});
+            assert_eq!(session.sync(&msg, 0)["badge"], badge);
+            assert_eq!(session.snapshot()["players"]["you"]["clock"], clock);
+        }
+        assert_eq!(session.snapshot()["players"]["you"]["name"], "棋手");
+        for mode in [1, 2] {
+            assert!(session.sync(&msg, mode)["badge"].is_null());
+            assert_eq!(session.snapshot()["review"]["badge"], badge);
+        }
+        session.settings.classification = false;
+        assert!(session.sync(&msg, 0)["badge"].is_null());
+    }
+
+    #[test]
+    fn arrows_follow_turn_mode_settings_and_outcome() {
+        let (mut session, msg) = game();
+        for mode in [1, 2] {
+            assert_eq!(session.sync(&msg, mode)["overlay"], json!([]));
+            assert!(session.snapshot()["lines"].is_array());
+        }
+        session.settings.best_only = true;
+        session.settings.colors[0] = Some(0x12ABCD);
+        let best = json!([{"uci":"e2e4","color":0x12ABCD}]);
+        assert_eq!(session.sync(&msg, 0)["overlay"], best);
+        session.paused = true;
+        assert_eq!(session.sync(&msg, 0)["overlay"], json!([]));
+        session.paused = false;
+        session.settings.arrows = false;
+        assert_eq!(session.sync(&msg, 0)["overlay"], json!([]));
+        session.settings.arrows = true;
+        session.result.as_mut().unwrap().1["my_turn"] = json!(false);
+        assert_eq!(session.sync(&msg, 0)["overlay"], json!([]));
+        session.settings.opponent = true;
+        assert_eq!(session.sync(&msg, 0)["overlay"], best);
+        session.result.as_mut().unwrap().1["review"] = json!({"outcome":"draw"});
+        assert_eq!(session.sync(&msg, 0)["overlay"], json!([]));
     }
 }

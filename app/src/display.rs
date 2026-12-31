@@ -6,6 +6,18 @@ use tiny_http::{Header, Method, Response, Server};
 static SESSION: AtomicUsize = AtomicUsize::new(0);
 pub const LABELS: [&str; 3] = ["Overlay", "Web Local", "Web LAN"];
 
+pub fn players(msg: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let read = |side: &str| {
+        let player = &msg["players"][side];
+        let field = |name: &str, len: usize| player[name].as_str().unwrap_or_default()
+            .chars().filter(|c| !c.is_control()).take(len).collect::<String>();
+        json!({"name":field("name", 48), "clock":field("clock", 16),
+            "rating":player["rating"].as_u64().filter(|n| (100..=4000).contains(n))})
+    };
+    json!({"you":read("you"),"opponent":read("opponent")})
+}
+
 pub fn mode() -> usize {
     SESSION.load(Ordering::Acquire) % 3
 }
