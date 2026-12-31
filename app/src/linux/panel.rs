@@ -25,6 +25,7 @@ pub(super) enum Action {
     Color(usize),
     Swatch(Option<u32>),
     Reset,
+    Play(display::Control),
     Adaptive,
     Classification,
 }
@@ -50,7 +51,7 @@ impl Panel {
             1 => 384,
             ANALYSIS => {
                 let rows = self.rows().len() as i32;
-                348 + if self.settings.eval { 14 } else { 0 }
+                420 + if self.settings.eval { 14 } else { 0 }
                     + if rows == 0 { 52 } else { 25 + rows * self.row_height() }
             }
             3 => 300,
@@ -322,6 +323,22 @@ impl Panel {
             );
             f.text(rect, &name, 12., true, if active { t.bg } else { t.text_p }, 1);
         }
+        use display::Control::*;
+        let ap = display::autoplay();
+        f.toggle(Action::Play(Enabled(!ap.enabled)), [PAD,y+168,143,26], "Auto-Play", ap.enabled);
+        for (i,label) in ["Best","2nd","3rd"].iter().enumerate() {
+            let rank = i as u8 + 1;
+            f.button(Action::Play(Rank(rank)), [162+i as i32*59,y+168,54,26], label, ap.rank==rank);
+        }
+        f.toggle(Action::Play(Adaptive(!ap.adaptive)), [PAD,y+201,143,26], "Adaptive Delay", ap.adaptive);
+        let x = 166 + (ap.delay as i32-1)*4;
+        f.fill([166,y+212,116,4],2,t.border);
+        f.fill([166,y+212,x-166,4],2,t.accent);
+        f.fill([x-5,y+209,10,10],5,t.accent_hi);
+        for n in 1..=30 {
+            f.hits.push((Action::Play(Delay(n)), [164+(n as i32-1)*4,y+201,4,26]));
+        }
+        f.text([288,y+201,46,26], &format!("{:.1} s",ap.delay as f32/10.),12.,true,t.text_p,1);
     }
 
     fn display(&self, f: &mut Frame) {
@@ -400,6 +417,9 @@ impl Panel {
         self.note.clear();
         match action {
             Action::Tab(tab) => self.tab = tab,
+            Action::Play(action) => {
+                if !display::control(action) { self.note = "Open a game with Reader 2.4.0 and resume analysis".into(); }
+            }
             Action::Pause => self.paused = !self.paused,
             Action::Arrows => s.arrows = !s.arrows,
             Action::Opponent => s.opponent = !s.opponent,
@@ -499,7 +519,12 @@ pub(super) fn run() -> Result<(), String> {
                     drag = None;
                     continue;
                 }
-                Event::MouseMotion { x, y, .. } => {
+                Event::MouseMotion { x, y, mousestate, .. } => {
+                    if drag.is_none() && mousestate.left() {
+                        if let Some(Action::Play(action @ display::Control::Delay(_))) = frame.hit(x,y) {
+                            display::control(action);
+                        }
+                    }
                     cursor = Some((x, y));
                     if let Some((dx, dy)) = drag {
                         use sdl2::video::WindowPos::Positioned;

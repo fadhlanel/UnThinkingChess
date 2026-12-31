@@ -65,8 +65,8 @@ async function relay(msg) {
           nat = null;
         }
         if (msg.kind === "dom_sync" && r.status === 200) {
-          const { overlay, badge } = await r.json();
-          return { overlay, badge };
+          const { overlay, badge, play, control } = await r.json();
+          return { overlay, badge, play, control };
         }
         return;
       }
@@ -84,7 +84,16 @@ async function relay(msg) {
 
 api.runtime.onConnect.addListener((port) => {
   if (port.name !== "unchess") return;
+  const action = api.action || api.browserAction;
+  const tabId = port.sender?.tab?.id;
+  let playing = false;
+  function setPlaying(active) {
+    if (active === playing || tabId == null || !action) return;
+    playing = active;
+    action.setBadgeText({ tabId, text:active ? "ON" : "" })?.catch(() => {});
+  }
   port.onDisconnect.addListener(() => {
+    setPlaying(false);
     try { void api.runtime.lastError; } catch (_) {}
   });
   pushModsToPort(port);
@@ -93,6 +102,8 @@ api.runtime.onConnect.addListener((port) => {
       pushModsToPort(port);
       return;
     }
+    if (msg?.kind === "dom_sync") setPlaying(!!msg.playMs);
+    if (msg?.kind === "tab_hidden" || msg?.kind === "dom_diag") setPlaying(false);
     relay(msg).then((result) => {
       if (msg?.kind === "dom_sync") {
         port.postMessage({ kind: "overlay", id: msg.id, ...result });

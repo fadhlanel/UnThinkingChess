@@ -34,6 +34,142 @@
   let lastBadge = null;
   let burstStart = -Infinity;
   let frame = 0;
+  let auto = null;
+  const playTab = SITE === "Duolingo" ? null : crypto.getRandomValues(new Uint32Array(4)).join("-");
+  let cancelled = false;
+
+  function stopPlay() {
+    if (auto) cancelled = true;
+    clearInterval(auto?.timer);
+    auto = null;
+  }
+
+  function applyControl(id, config, moves) {
+    if (id !== syncId || !playTab || document.hidden || !overlayBoard || cancelled) return;
+    if (!config?.enabled) {
+      stopPlay();
+      cancelled = false;
+      return;
+    }
+    if (!auto) {
+      auto = { board:observedEl, flipped:overlayBoard.flipped, timer:setInterval(syncNow, 50) };
+      lastKey = "";
+    }
+    const changed = auto.delay !== config.delay * 100 || auto.adaptive !== config.adaptive;
+    auto.rank = config.rank;
+    auto.delay = config.delay * 100;
+    auto.adaptive = config.adaptive;
+    if (changed) {
+      auto.pending = false;
+      lastKey = "";
+      return;
+    }
+    if (Date.now() - lastSent > 1500) return stopPlay();
+    playReply(id, moves);
+  }
+
+  document.addEventListener("keydown", e => {
+    if (auto && e.key === "Escape") stopPlay();
+  }, true);
+  document.addEventListener("pointerdown", e => {
+    if (auto && e.isTrusted && e.composedPath().includes(auto.board)) stopPlay();
+  }, true);
+
+  function press(point) {
+    const { target, clientX, clientY } = point;
+    const init = { clientX, clientY, view:window, bubbles:true, composed:true, cancelable:true, detail:1 };
+    for (const type of ["pointerdown","mousedown","pointerup","mouseup","click"]) {
+      const EventType = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+      target.dispatchEvent(new EventType(type, { ...init, buttons:type.endsWith("down") ? 1 : 0,
+        pointerId:1, isPrimary:true, pointerType:"mouse" }));
+    }
+  }
+
+  function squarePoint(board, rect, square, flipped) {
+    const file = FILES.indexOf(square[0]), rank = Number(square[1]) - 1;
+    const clientX = rect.left + ((flipped ? 7-file : file) + .5) * rect.width / 8;
+    const clientY = rect.top + ((flipped ? rank : 7-rank) + .5) * rect.height / 8;
+    let target = document.elementFromPoint(clientX, clientY);
+    if (!board.contains(target)) return null;
+    if (target === board && board.shadowRoot) target = board.shadowRoot.elementFromPoint(clientX, clientY);
+    return target && { target, clientX, clientY };
+  }
+
+  function promote() {
+    const piece = auto.promotion;
+    const role = { q:"queen", r:"rook", b:"bishop", n:"knight" }[piece];
+    const root = auto.board.shadowRoot || auto.board;
+    const choice = SITE === "Lichess"
+      ? auto.board.closest(".cg-wrap")?.querySelector(".promotion-choice piece." + role)
+      : root.querySelector(".promotion-piece." + (auto.flipped ? "b" : "w") + piece);
+    if (!choice) return;
+    const r = choice.getBoundingClientRect();
+    const clientX = r.left + r.width/2, clientY = r.top + r.height/2;
+    const target = choice.getRootNode().elementFromPoint(clientX, clientY);
+    if (!choice.contains(target)) return;
+    auto.promotion = null;
+    press({target, clientX, clientY});
+  }
+
+  function preparePlay(s) {
+    if (s.gameResult) return stopPlay();
+    if (auto.board !== observedEl || auto.flipped !== overlayBoard?.flipped) return stopPlay();
+    const now = performance.now();
+    const clock = s.players.you.clock;
+    const seconds = clock ? clock.replace(",", ".").split(":").reduce((n,v) => n*60 + Number(v), 0) : Infinity;
+    // Allow at most 5% of our remaining time for this move. Avoid restarting
+    // the engine on every clock tick by using fixed search budgets.
+    auto.wait = Math.max(100, Math.min(auto.delay, auto.adaptive ? seconds * 50 : Infinity));
+    s.playMs = auto.wait <= 300 ? 60 : auto.wait <= 800 ? 160 : 450;
+    if (auto.fen !== s.fen) {
+      auto.fen = s.fen;
+      auto.since = now;
+    }
+    auto.request = s;
+    auto.pending = true;
+    if (auto.sent) {
+      if (auto.promotion) promote();
+      const [placement, turn] = s.fen.split(" ");
+      if (placement === auto.sent || (turn === s.myColor && !s.lastMove)) {
+        if (now - auto.sentAt > 1800) stopPlay();
+        return;
+      }
+      auto.sent = auto.promotion = null;
+    }
+  }
+
+  function playReply(id, moves) {
+    const s = auto?.request;
+    if (!s || s.id !== id || id !== syncId || document.hidden || !overlayBoard) return;
+    auto.pending = false;
+    if (moves === "paused" || moves === "ended") return stopPlay();
+    if (moves === undefined) return stopPlay();
+    if (auto.sent || !Array.isArray(moves) || s.gameReason || s.fen.split(" ")[1] !== s.myColor) return;
+    const move = moves[auto.rank - 1] || moves[0];
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)) return stopPlay();
+    if (performance.now() - auto.since < auto.wait) return;
+    // Re-read immediately before input. A move, clock flag or modal may have
+    // arrived while the analysis or delay was pending.
+    const live = readState();
+    if (location.href !== lastHref || observedEl !== auto.board || live?.sync?.fen !== s.fen ||
+        live.sync.myColor !== s.myColor || live.sync.coachBlocked) return;
+    const placement = s.fen.split(" ")[0];
+    const players = readPlayers();
+    const result = readResult(s.myColor, players, s.gameId, placement, live.boardRoot);
+    if (result.gameResult || result.gameReason || (players.you.clock && !/[1-9]/.test(players.you.clock))) return;
+    const root = live.boardRoot || auto.board;
+    if (root.querySelector(".dragging, .promotion-piece, piece.anim")) return;
+    const from = squarePoint(auto.board, live.rect, move, auto.flipped);
+    if (!from || !squarePoint(auto.board, live.rect, move.slice(2), auto.flipped)) return stopPlay();
+    auto.sent = placement;
+    auto.sentAt = performance.now();
+    auto.promotion = move[4];
+    press(from);
+    // Selecting a piece may replace the destination with a legal-move marker.
+    const to = squarePoint(auto.board, live.rect, move.slice(2), auto.flipped);
+    if (to) press(to);
+    else stopPlay();
+  }
 
   function clearOverlay() {
     clearTimeout(overlayTimer);
@@ -187,9 +323,13 @@
       port = api.runtime.connect({ name: "unchess" });
       port.onMessage.addListener((msg) => {
         if (msg && msg.kind === "mods_sync") applyMods(msg.mods);
-        if (msg && msg.kind === "overlay") showOverlay(msg.id, msg.overlay, msg.badge);
+        if (msg && msg.kind === "overlay") {
+          applyControl(msg.id, msg.control, msg.play);
+          showOverlay(msg.id, msg.overlay, msg.badge);
+        }
       });
       port.onDisconnect.addListener(() => {
+        if (auto) stopPlay();
         try { void api.runtime.lastError; } catch (_) {}
         forgetBoard();
         port = null;
@@ -201,6 +341,11 @@
   }
 
   function push(msg) {
+    if (["tab_hidden","dom_diag","dom_sync"].includes(msg.kind)) {
+      msg.playTab = playTab;
+      msg.stopPlay = cancelled;
+      cancelled = false;
+    }
     const p = ensurePort();
     if (p) {
       try {
@@ -213,12 +358,16 @@
     try {
       const r = api.runtime.sendMessage(msg);
       if (r) r.then((res) => {
-        if (msg.kind === "dom_sync") showOverlay(msg.id, res?.overlay, res?.badge);
+        if (msg.kind === "dom_sync") {
+          applyControl(msg.id, res?.control, res?.play);
+          showOverlay(msg.id, res?.overlay, res?.badge);
+        }
       }).catch(() => {});
     } catch (_) {}
   }
 
   function resetNavState() {
+    if (auto) stopPlay();
     lastHref = location.href;
     forgetBoard();
     lastSent = 0;
@@ -817,6 +966,7 @@
       skipStreak = 0;
       const now = Date.now();
       if (res.diag) {
+        if (auto) stopPlay();
         forgetBoard();
         if (res.diag.kind === "tab_hidden" || now - lastSent > 800) {
           lastSent = now;
@@ -830,15 +980,22 @@
       const key = `${s.site}|${s.gameId}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
       if (key !== lastKey) clearOverlay();
       overlayBoard = s.coachBlocked ? null : { rect: res.rect, flipped: s.myColor === "b" };
-      if (key !== lastKey || now - lastSent > (useOverlay ? 190 : 390)) {
+      if (auto?.pending && key === lastKey) {
+        if (now - lastSent > 1500) stopPlay();
+        return;
+      }
+      if (key !== lastKey || now - lastSent > (auto ? 40 : useOverlay ? 190 : 390)) {
         lastKey = key;
         lastSent = now;
         s.players = readPlayers();
         Object.assign(s, readResult(s.myColor, s.players, s.gameId, s.fen.split(" ")[0], res.boardRoot));
         s.id = ++syncId;
+        if (auto) preparePlay(s);
         push(s);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (auto) stopPlay();
+    }
   }
 
   let pending = false;
@@ -853,6 +1010,7 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      if (auto) stopPlay();
       forgetBoard();
       if (wasSyncingGame) {
         wasSyncingGame = false;

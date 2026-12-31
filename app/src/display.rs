@@ -6,6 +6,72 @@ use tiny_http::{Header, Method, Response, Server};
 static SESSION: AtomicUsize = AtomicUsize::new(0);
 pub const LABELS: [&str; 3] = ["Overlay", "Web Local", "Web LAN"];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+pub enum Control { Enabled(bool), Rank(u8), Delay(u8), Adaptive(bool) }
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct AutoPlay {
+    pub enabled: bool,
+    pub rank: u8,
+    pub delay: u8, // tenths of a second
+    pub adaptive: bool,
+    pub available: bool,
+}
+
+struct Reader {
+    config: AutoPlay,
+    tab: String,
+    seen: Option<std::time::Instant>,
+}
+static READER: std::sync::Mutex<Reader> = std::sync::Mutex::new(Reader {
+    config: AutoPlay { enabled:false, rank:1, delay:10, adaptive:true, available:false },
+    tab:String::new(), seen:None,
+});
+
+impl Reader {
+    fn expire(&mut self) {
+        if self.seen.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.config.enabled = false;
+            self.config.available = false;
+        }
+    }
+}
+
+pub fn autoplay() -> AutoPlay {
+    let mut r = READER.lock().unwrap();
+    r.expire();
+    r.config
+}
+
+pub fn control(action: Control) -> bool {
+    let mut r = READER.lock().unwrap();
+    r.expire();
+    match action {
+        Control::Enabled(on) if !on || r.config.available => r.config.enabled = on,
+        Control::Rank(n @ 1..=3) => r.config.rank = n,
+        Control::Delay(n @ 1..=30) => r.config.delay = n,
+        Control::Adaptive(on) => r.config.adaptive = on,
+        _ => return false,
+    }
+    true
+}
+
+// Bind playback to the same visible Reader tab until it stops or disconnects.
+pub fn reader(msg: &serde_json::Value, allowed: bool) -> Option<AutoPlay> {
+    let tab = msg["playTab"].as_str().filter(|s| !s.is_empty() && s.len() <= 64)?;
+    let mut r = READER.lock().unwrap();
+    r.expire();
+    if r.tab != tab {
+        if r.config.enabled || msg["kind"] != "dom_sync" { return None; }
+        r.tab = tab.to_owned();
+    }
+    r.seen = Some(std::time::Instant::now());
+    r.config.available = allowed && msg["kind"] == "dom_sync" && msg["coachBlocked"] != true
+        && msg["gameResult"].as_str().unwrap_or_default().is_empty();
+    if !r.config.available || msg["stopPlay"] == true { r.config.enabled = false; }
+    Some(r.config)
+}
+
 pub fn players(msg: &serde_json::Value) -> serde_json::Value {
     use serde_json::json;
     let read = |side: &str| {
@@ -104,6 +170,12 @@ pub fn select(target: usize, state: fn() -> String) -> Result<Option<String>, St
                     }
                     (&Method::Get, "/state") if header("X-Board-Key") == Some(key.as_str()) =>
                         serve(state().as_bytes(), "application/json"),
+                    (&Method::Post, "/autoplay") if header("X-Board-Key") == Some(key.as_str()) => {
+                        match header("X-Board-Control").and_then(|s| serde_json::from_str(s).ok()) {
+                            Some(action) if control(action) => serve(b"{}", "application/json"),
+                            _ => forbidden().with_status_code(409),
+                        }
+                    }
                     _ => forbidden(),
                 }
             };
@@ -158,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn local_board_requires_key_and_rejects_control_requests() {
+    fn local_board_requires_key_and_scopes_playback_to_one_tab() {
         let url = select(1, || r#"{"status":"test"}"#.into()).unwrap().unwrap();
         let host = url.strip_prefix("http://").unwrap().trim_end_matches('/');
         assert!(host.starts_with("127.0.0.1:"));
@@ -178,6 +250,18 @@ mod tests {
             assert!(request("GET", target, "invalid").starts_with("HTTP/1.1 403"));
         }
         assert!(request("POST", "state", key).starts_with("HTTP/1.1 403"));
+        assert!(request("POST", "autoplay", "invalid").starts_with("HTTP/1.1 403"));
+        assert!(request("POST", "autoplay", key).starts_with("HTTP/1.1 409"));
+        let board = serde_json::json!({"playTab":"a","kind":"dom_sync"});
+        reader(&board,true);
+        let header = format!("{key}\r\nX-Board-Control: {{\"Enabled\":true}}");
+        assert!(request("POST", "autoplay", &header).starts_with("HTTP/1.1 200"));
+        assert!(reader(&board,true).unwrap().enabled);
+        assert!(reader(&serde_json::json!({"playTab":"b","kind":"dom_sync"}),true).is_none());
+        assert!(!control(Control::Delay(31)));
+        assert!(!control(Control::Rank(0)));
+        reader(&serde_json::json!({"playTab":"a","kind":"tab_hidden"}),false);
+        assert!(!autoplay().enabled);
         reset();
         assert_eq!(mode(), 0);
     }

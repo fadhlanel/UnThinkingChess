@@ -12,25 +12,40 @@ pub enum EngineKind { Builtin, Stockfish }
 
 pub struct EngineConfig { pub kind: EngineKind, pub stockfish_path: Option<String> }
 
-pub struct Engine { config: EngineConfig }
+pub struct Engine { config: EngineConfig, pub time_cap: Option<u64> }
 
 impl Engine {
-    pub fn new(config: EngineConfig) -> Self { Self { config } }
+    pub fn new(config: EngineConfig) -> Self { Self { config, time_cap: None } }
     pub fn candidates(&self, pos: &Position, depth: i32, ms: u64, calibrated: bool) -> Vec<Line> {
         // The builtin search already evaluates every root move. Keep them for
         // both the calibrated suggestion and its later independent grading.
         if calibrated && self.config.kind == EngineKind::Builtin {
-            return crate::chess::search_multipv(pos, depth.max(7), ms.max(260), usize::MAX);
+            return crate::chess::search_multipv(pos, depth.max(7), ms.max(260).min(self.time_cap.unwrap_or(u64::MAX)), usize::MAX);
         }
         self.search(pos, depth, ms)
     }
     pub fn search(&self, pos: &Position, depth: i32, ms: u64) -> Vec<Line> {
+        let ms = ms.min(self.time_cap.unwrap_or(u64::MAX));
         let result = search_with_path(self.config.kind, self.config.stockfish_path.as_deref(), pos, depth, ms, 3);
         match self.config.kind {
             EngineKind::Builtin => crate::chess::search_multipv(pos, depth, ms, 3),
             EngineKind::Stockfish => result.unwrap_or_default(),
         }
     }
+}
+
+// Keep candidate order, even when the display only draws the first arrow.
+pub fn play_choices(pos: &Position, lines: &[Line]) -> Vec<String> {
+    let legal = pos.legal_moves();
+    let mut choices = Vec::new();
+    for line in lines {
+        if legal.contains(&line.mv) {
+            let uci = line.mv.uci();
+            if !choices.contains(&uci) { choices.push(uci); }
+            if choices.len() == 3 { break; }
+        }
+    }
+    choices
 }
 
 impl EngineKind {

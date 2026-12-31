@@ -84,6 +84,7 @@ pub struct Review {
 // Clock ticks alone must not trigger another engine search.
 #[derive(Clone, Default, PartialEq)]
 pub struct Report {
+    pub play_ms: Option<u64>,
     score: String,
     reason: &'static str,
     clock_inferred: bool,
@@ -95,6 +96,7 @@ pub struct Report {
 impl Report {
     pub fn read(msg: &Value) -> Self {
         Self {
+            play_ms: msg["playMs"].as_u64().filter(|ms| (50..=450).contains(ms)),
             score: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
             reason: match msg["gameReason"].as_str() {
                 Some("timeout") => "Time expired",
@@ -684,6 +686,17 @@ mod tests {
         g.observe(&p,me,"b",&Report::read(&msg),&e);
         assert_eq!(g.review.outcome,Some("draw"));
         assert_eq!(g.review.reason,"Time expired");
+    }
+
+    #[test]
+    fn auto_play_keeps_three_distinct_legal_candidates_in_display_order() {
+        let pos = Position::from_fen(START).unwrap();
+        let lines = ["e2e5", "d2d4", "d2d4", "e2e4", "g1f3", "c2c4"].map(top);
+        assert_eq!(crate::engine::play_choices(&pos, &lines), ["d2d4", "e2e4", "g1f3"]);
+        let black = pos.make_move(lines[1].mv);
+        assert!(crate::engine::play_choices(&black, &lines).is_empty());
+        assert_eq!(Report::read(&json!({"playMs":60})).play_ms,Some(60));
+        assert_eq!(Report::read(&json!({"playMs":0})).play_ms,None);
     }
 
     #[test]

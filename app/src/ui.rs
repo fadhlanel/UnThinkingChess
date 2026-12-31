@@ -231,6 +231,7 @@ pub enum Hit {
     ArrowsToggle,
     HideShot,
     HideRec,
+    Play(crate::display::Control),
     BestOnly,
     Pv,
     EvalBar,
@@ -300,6 +301,7 @@ pub struct HitBoxes {
     pub depth: RectF,
     pub fen: RectF,
     pub levels: [RectF; 11],
+    pub play: [RectF; 6],
     pub adaptive: RectF,
     pub picker: RectF,
     pub pk_auto: RectF,
@@ -377,7 +379,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         }
         h += 10.0;
     }
-    h += 161.0;
+    h += 223.0;
     if !s.note.is_empty() { h += 22.0; }
     h
 }
@@ -414,7 +416,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let top_y = body_top + 7.0 * sc;
     let bot_y = top_y + btn_h + 6.0 * sc;
 
-    let foot_h = (if !s.note.is_empty() { 181.0 } else { 159.0 }) * sc;
+    let foot_h = (if !s.note.is_empty() { 243.0 } else { 221.0 }) * sc;
     let foot_y = fh - foot_h;
     let pill_y = foot_y + 8.0 * sc;
     let pill_h = 22.0 * sc;
@@ -519,6 +521,8 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         depth: RectF { x: pad + pw * 2.95 + p_gap * 3.0, y: pill_y, width: pw * 1.05, height: pill_h },
         fen: RectF { x: pad + pw * 4.00 + p_gap * 4.0, y: pill_y, width: pw, height: pill_h },
         levels,
+        play: [(0.,31.,108.),(114.,31.,56.),(175.,31.,56.),(236.,31.,56.),(0.,59.,108.),(119.,59.,113.)]
+            .map(|(x,y,w)| RectF { x:pad+x*sc, y:levels[10].y + y*sc, width:w*sc, height:23.*sc }),
         adaptive: RectF { x: pad, y: pill_y2, width: 108.0 * sc, height: 20.0 * sc },
         picker: RectF { x: fw - pad - 179.0 * sc, y: pill_y2, width: 179.0 * sc, height: 20.0 * sc },
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
@@ -1614,8 +1618,23 @@ pub unsafe fn render_panel(
                     text(g, &label, 10.5 * sc * tx_scale, true, if active { ink } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 let d_lbl = format!("D:{}", s.depth);
+                use crate::display::{autoplay, Control::*};
+                let ap = autoplay();
+                let [toggle, first, second, third, timing, slider] = b.play;
+                let start = if ap.enabled { "Auto-Play · ON" } else { "Auto-Play · OFF" };
+                let mid = slider.y + slider.height/2.;
+                let knob = slider.x + slider.width * (ap.delay as f32 - 1.) / 29.;
+                line(g, th.border, 3.*sc, slider.x, mid, slider.x+slider.width, mid);
+                line(g, th.accent, 3.*sc, slider.x, mid, knob, mid);
+                fill_rr(g, th.accent_hi, knob-5.*sc, mid-5.*sc, 10.*sc, 10.*sc, 5.*sc);
+                text(g, &format!("{:.1} s", ap.delay as f32/10.), 10.*sc, true, th.text_p, slider.x+slider.width+8.*sc, slider.y, 50.*sc, slider.height, 1);
                 let p_lbl = format!("{} \u{25BE}", openings::label(s.book_cat, s.book_idx));
                 for (on, lbl, rc, h) in [
+                    (ap.enabled, start, toggle, Hit::Play(Enabled(!ap.enabled))),
+                    (ap.rank==1, "Best", first, Hit::Play(Rank(1))),
+                    (ap.rank==2, "2nd", second, Hit::Play(Rank(2))),
+                    (ap.rank==3, "3rd", third, Hit::Play(Rank(3))),
+                    (ap.adaptive, "Adaptive Delay", timing, Hit::Play(Adaptive(!ap.adaptive))),
                     (s.adaptive, auto.as_str(), b.adaptive, Hit::Adaptive),
                     (s.best_only, "Best", b.best, Hit::BestOnly),
                     (s.show_pv, "PV", b.pv, Hit::Pv),
@@ -1629,7 +1648,7 @@ pub unsafe fn render_panel(
                     text(g, lbl, 9.2 * sc, true, if on { th.accent_hi } else { th.text_s }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 if !s.note.is_empty() {
-                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, b.levels[10].y + b.levels[10].height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
+                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, timing.y + timing.height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
                 }
             }
         }
@@ -1678,6 +1697,20 @@ pub unsafe fn render_fab(surf: &mut Surface, hwnd: HWND, s: &UiState, d_scale: f
 #[cfg(test)]
 mod arrow_tests {
     use super::*;
+
+    #[test]
+    fn auto_play_fits_below_engine_controls() {
+        let mut s = UiState::default();
+        s.active_tab = 2;
+        for scale in [0.8,1.,1.3] {
+            let h = panel_height_css(&s)*scale;
+            let b = compute_hits(&s,PANEL_W*scale,scale,h);
+            for r in b.play {
+                assert!(r.y >= b.levels[10].y + b.levels[10].height);
+                assert!(r.x + r.width <= PANEL_W*scale && r.y + r.height <= h);
+            }
+        }
+    }
 
     #[test]
     fn custom_colors_override_only_the_selected_rank_and_reset_to_active_theme() {

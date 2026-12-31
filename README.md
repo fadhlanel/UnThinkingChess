@@ -11,6 +11,9 @@ This fork keeps the original UnChess overlay, browser integration, themes, local
 
 ## Fork Adjustments
 
+- **Auto-Play** — Reload UnChess Reader 2.4.0 and refresh your Chess.com or Lichess tab. Open the third tab on Windows or Analysis on Linux. On Web Local or Web LAN, find Auto-Play below Candidate moves. Choose Best, 2nd or 3rd and a delay of 0.1–3.0 seconds. Turn on Auto-Play to start. The Reader runs in the background. Press Esc on the board, make a manual move or hide the game tab to stop. Use only where automated moves are allowed.
+- **Adaptive Delay** limits the delay to 5% of your clock, with a 0.1 s minimum. Turn it off for fixed timing. Engine search and browser latency may take longer. Rank follows the app’s candidates including Human Auto and book choices. If that rank is missing, the first available candidate is played. Settings are shared for this app session. **Paired LAN devices can control Auto-Play**. Share the PIN only with trusted users.
+
 - **Human Auto** uses both ratings and the accuracy of the moves played. Against a higher-rated opponent it starts up to 50 points above their rating before rounding to a 50-point step, capped at 2000. For example, 1700 against 1880 starts at 1950. After three graded moves per side it adjusts toward a target. At 1200 Elo each, an opponent averaging 50% gives a target of 67%. Both strength and accuracy are estimates. Review scores the actual moves against the original analysis.
 - **Engine** uses the selected Human level when your rating is unavailable. Choosing a fixed 200–2000 preset or Stockfish disables Auto. Install Stockfish separately and select its executable in Windows Settings, set STOCKFISH, or put stockfish on PATH.
 - **Configurable hotkeys**: Rebind the toggle, pause, and panic-hide actions from the settings UI instead of relying only on the upstream defaults.

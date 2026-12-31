@@ -93,14 +93,15 @@ fn tunnel_json(value: &str) -> String {
 fn tunnel_state() -> String {
     let st = app().lock().unwrap();
     if st.state.review.outcome.is_none() && (!TAB_VISIBLE.load(Ordering::Relaxed) || unsafe { GetTickCount64() }.saturating_sub(LAST_DOM_MS.load(Ordering::Relaxed)) > TAB_STALE_MS) {
-        return r#"{"status":"Keep the game visible in a separate window"}"#.into();
+        return serde_json::json!({"status":"Keep the game visible in a separate window",
+            "autoplay":display::autoplay()}).to_string();
     }
     let s = &st.state;
     let lines = s.rows.iter().map(|r| serde_json::json!({
         "uci": r.uci, "mv": r.mv, "eval": r.eval, "pv": r.pv
     })).collect::<Vec<_>>();
     serde_json::json!({
-        "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
+        "autoplay":display::autoplay(), "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
         "eval":s.head_eval, "eval_pct":s.eval_white_pct, "players":s.players,
         "engine":if s.adaptive { format!("Human Auto {}",s.effective_elo) } else { engine::label(s.human_elo) },
         "status":s.status, "tab_active":st.tab_active, "my_color":s.my_color, "lines":lines
@@ -128,6 +129,7 @@ impl BoardBox {
 }
 
 struct DomSnap {
+    play: serde_json::Value,
     box_: BoardBox,
     pos: Position,
     my_color: Color,
@@ -456,6 +458,7 @@ fn handle_payload(body: &str) -> Option<String> {
         }
         return Some("{\"ok\":true}".into());
     }
+    if matches!(kind, "tab_hidden" | "dom_diag") { display::reader(&payload, false); }
     if kind == "tab_hidden" {
         TAB_VISIBLE.store(false, Ordering::Relaxed);
         let ah = {
@@ -479,7 +482,8 @@ fn handle_payload(body: &str) -> Option<String> {
         if !(20..=2048).contains(&cell) || x.unsigned_abs() > 1_000_000 || y.unsigned_abs() > 1_000_000 { return None; }
         let coach_blocked = payload["coachBlocked"] == true;
         let site = payload["site"].as_str().unwrap_or("Chess.com").to_owned();
-        *dom().lock().unwrap() = Some(DomSnap {
+        let mut snap = DomSnap {
+            play: serde_json::Value::Null,
             box_: BoardBox { x, y, cell },
             pos,
             my_color,
@@ -487,21 +491,39 @@ fn handle_payload(body: &str) -> Option<String> {
             report: crate::review::Report::read(&payload),
             coach_blocked,
             site: site.clone(),
-        });
+        };
+        let play = {
+            let mut current = dom().lock().unwrap();
+            if snap.report.play_ms.is_some() && !coach_blocked {
+                if let Some(old) = current.as_ref().filter(|old| !old.coach_blocked &&
+                    old.game_id == snap.game_id && old.pos == snap.pos &&
+                    old.my_color == my_color && old.report == snap.report) {
+                    snap.play = old.play.clone();
+                }
+            }
+            let reply = snap.play.clone();
+            *current = Some(snap);
+            reply
+        };
         unsafe {
             let t = GetTickCount64();
             LAST_DOM_MS.store(t, Ordering::Relaxed);
             LAST_PING_MS.store(t, Ordering::Relaxed);
         }
         TAB_VISIBLE.store(true, Ordering::Relaxed);
+        let control;
         {
             let mut st = app().lock().unwrap();
             st.tab_active = true;
             st.state.site = site;
+            control = display::reader(&payload, st.state.enabled && !PANIC_HIDDEN.load(Ordering::Relaxed) && play != "ended");
             st.state.players = if coach_blocked { serde_json::Value::Null } else { display::players(&payload) };
+            if payload["playMs"].is_number() && (!st.state.enabled || PANIC_HIDDEN.load(Ordering::Relaxed)) {
+                return Some(serde_json::json!({"ok":true,"play":"paused"}).to_string());
+            }
         }
         wake_engine();
-        return Some("{\"ok\":true}".into());
+        return Some(serde_json::json!({"ok":true,"play":play,"control":control}).to_string());
     }
     if kind == "dom_diag" {
         let has_b = payload["hasBoard"] == true;
@@ -649,7 +671,7 @@ fn engine_loop() {
         }
         if !bfg && display::mode() == 0 { continue; }
         let engine_path = sf_path.clone();
-        let engine = engine::Engine::new(engine::EngineConfig {
+        let mut engine = engine::Engine::new(engine::EngineConfig {
             kind: engine::EngineKind::parse(&eng_mode),
             stockfish_path: Some(sf_path).filter(|p| !p.trim().is_empty()),
         });
@@ -670,6 +692,7 @@ fn engine_loop() {
             }
             (d.box_, d.pos.clone(), d.my_color, d.site.clone(), d.game_id.clone(), d.report.clone())
         };
+        engine.time_cap = reported.play_ms;
         let change = game.observe(&observed, my_color, &game_id, &reported, &engine);
         let pos = game.position().clone();
         let changed = change.changed;
@@ -726,7 +749,7 @@ fn engine_loop() {
         let (eff_d, eff_ms) = engine::limits(level, depth);
         use std::hash::{Hash, Hasher};
         let mut config = std::collections::hash_map::DefaultHasher::new();
-        (level, &engine_path, classify, desired.is_some(), pos.ep).hash(&mut config);
+        (level, &engine_path, classify, desired.is_some(), pos.ep, reported.play_ms).hash(&mut config);
         let search_key = config.finish() ^ pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
 
         let mut lines = if active_turn || classify {
@@ -734,7 +757,7 @@ fn engine_loop() {
                 cached_lines.clone()
             } else {
                 let found = engine.candidates(&pos, eff_d, eff_ms, desired.is_some());
-                if active_turn && human_elo > 0 && !found.is_empty() && changed {
+                if reported.play_ms.is_none() && active_turn && human_elo > 0 && !found.is_empty() && changed {
                     let gap = found.get(1).map(|s| (found[0].win - s.win).abs()).unwrap_or(50.0);
                     let spread = found.get(2).map(|s| (found[0].win - s.win).abs()).unwrap_or(10.0);
                     let delay = if gap >= 18.0 || pos.legal_moves().len() <= 3 { 30 + (now % 60) }
@@ -743,7 +766,7 @@ fn engine_loop() {
                     std::thread::sleep(Duration::from_millis(delay));
                 }
                 game.lines = if classify {
-                    if desired.is_some() || eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
+                    if reported.play_ms.is_some() || desired.is_some() || eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
                 } else {
                     Vec::new()
                 };
@@ -852,12 +875,19 @@ fn engine_loop() {
         } else { 50.0 };
 
         // A position can change while Stockfish is running.
-        if !TAB_VISIBLE.load(Ordering::Relaxed) || !dom().lock().unwrap().as_ref().is_some_and(|d|
-            !d.coach_blocked && d.game_id == game_id && d.pos == observed && d.my_color == my_color && d.report == reported
-        ) { continue; }
+        if !TAB_VISIBLE.load(Ordering::Relaxed) { continue; }
         {
+            let mut current = dom().lock().unwrap();
+            let Some(d) = current.as_mut().filter(|d| !d.coach_blocked && d.game_id == game_id &&
+                d.pos == observed && d.my_color == my_color && d.report == reported) else { continue; };
             let mut st = app().lock().unwrap();
             if st.state.human_elo != human_elo || st.state.stockfish_path != engine_path || st.state.adaptive != adaptive { continue; }
+            if reported.play_ms.is_some() {
+                d.play = if finished { serde_json::json!("ended") }
+                    else if my_turn && enabled && st.state.enabled { serde_json::json!(engine::play_choices(&pos, &lines)) }
+                    else { serde_json::Value::Null };
+            }
+            drop(current);
             st.state.effective_elo = level;
             st.state.site = site;
             st.state.my_turn = my_turn;
@@ -992,6 +1022,15 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.arrows, fx, fy) { return Hit::ArrowsToggle; }
         if ui::in_rect(&b.shot, fx, fy) { return Hit::HideShot; }
         if ui::in_rect(&b.rec, fx, fy) { return Hit::HideRec; }
+        let ap = display::autoplay();
+        use display::Control::*;
+        for (rect, action) in b.play.iter().zip([Enabled(!ap.enabled), Rank(1), Rank(2), Rank(3), Adaptive(!ap.adaptive)]) {
+            if ui::in_rect(rect, fx, fy) { return Hit::Play(action); }
+        }
+        let track = b.play[5];
+        if ui::in_rect(&track, fx, fy) {
+            return Hit::Play(Delay(1 + ((fx-track.x)*29./track.width).round() as u8));
+        }
         if ui::in_rect(&b.best, fx, fy) { return Hit::BestOnly; }
         if ui::in_rect(&b.pv, fx, fy) { return Hit::Pv; }
         if ui::in_rect(&b.eval, fx, fy) { return Hit::EvalBar; }
@@ -1024,6 +1063,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
             let over = hit_test(hwnd, x, y);
+            if wp & 1 != 0 {
+                if let Hit::Play(action @ display::Control::Delay(_)) = over { display::control(action); }
+            }
             let ch = {
                 let mut st = app().lock().unwrap();
                 if st.hover != over { st.hover = over; true } else { false }
@@ -1244,6 +1286,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::ArrowsToggle => st.state.show_arrows = !st.state.show_arrows,
                     Hit::HideShot => st.state.hide_shot = !st.state.hide_shot,
                     Hit::HideRec => st.state.hide_rec = !st.state.hide_rec,
+                    Hit::Play(action) => {
+                        if !display::control(action) { st.state.note = "Open a game with Reader 2.4.0 and resume analysis".into(); }
+                    }
                     Hit::BestOnly => st.state.best_only = !st.state.best_only,
                     Hit::Pv => st.state.show_pv = !st.state.show_pv,
                     Hit::EvalBar => st.state.show_eval = !st.state.show_eval,

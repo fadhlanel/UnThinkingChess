@@ -156,13 +156,14 @@ impl Session {
         let level = data["level"].as_i64().map_or(self.settings.level, |v| v as i32);
         data["engine"] =
             json!(if self.settings.adaptive { format!("Human Auto {level}") } else { engine::label(level) });
+        data["autoplay"] = json!(display::autoplay());
         data["arrow_colors"] = json!(self.settings.colors);
         data
     }
 
     fn sync(&mut self, msg: &Value, mode: usize) -> Value {
         match msg["kind"].as_str() {
-            Some("tab_hidden" | "dom_diag") => self.board = None,
+            Some("tab_hidden" | "dom_diag") => { self.board = None; display::reader(msg, false); }
             Some("dom_sync") => {
                 self.board =
                     msg["fen"].as_str().filter(|fen| !fen.is_empty() && msg["coachBlocked"] != true).map(|fen| {
@@ -200,7 +201,11 @@ impl Session {
                 } else {
                     &Value::Null
                 };
-                return json!({"overlay": arrows, "badge":badge});
+                let play = if self.paused { json!("paused") }
+                    else if data["review"]["outcome"].is_string() { json!("ended") }
+                    else if my_turn { data["play"].clone() } else { Value::Null };
+                let control = display::reader(msg, !self.paused && play != "ended");
+                return json!({"overlay": arrows, "badge":badge, "play":play, "control":control});
             }
             _ => {}
         }
@@ -261,7 +266,8 @@ fn analyze() {
         let level = search.level;
         let me = if board.black { chess::Color::Black } else { chess::Color::White };
         let kind = if level == 0 { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin };
-        let engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
+        let mut engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
+        engine.time_cap = board.report.play_ms;
         game.observe(&pos, me, &format!("{}/{}", board.site, board.game_id), &board.report, &engine);
         let pos = game.position().clone();
         let level = game.review.configure_auto(level, search.adaptive.then_some(board.report.ratings));
@@ -295,16 +301,21 @@ fn analyze() {
             "No legal moves"
         };
         let win = lines.first().map_or(50.0, |l| l.win);
-        let data = json!({
+        let mut data = json!({
             "review":game.review.json(), "level":level, "status":status, "fen":pos.to_fen(),
             "site":board.site, "my_turn":pos.turn == me, "my_color":if board.black { "Black" } else { "White" },
             "eval_pct":if pos.turn == chess::Color::White { win } else { 100.0-win },
             "best_move":rows.first().map(|r| &r["mv"]), "eval":rows.first().map(|r| &r["eval"]),
             "lines":rows
         });
+        if board.report.play_ms.is_some() && pos.turn == me && !finished {
+            data["play"] = json!(engine::play_choices(&pos, &candidates));
+        }
         SESSION.lock().unwrap().result = Some((search, data));
         // The extra review pass must not delay the live arrows.
-        game.lines = if desired.is_none() && !lines.is_empty() && depth < 7 { engine.search(&pos, 7, 450) } else { lines };
+        game.lines = if engine.time_cap.is_none() && desired.is_none() && !lines.is_empty() && depth < 7 {
+            engine.search(&pos, 7, 450)
+        } else { lines };
     }
 }
 
@@ -332,6 +343,24 @@ mod tests {
             }),
         ));
         (session, msg)
+    }
+
+    #[test]
+    fn auto_play_requires_the_same_active_search() {
+        let (mut session, mut msg) = game();
+        msg["playMs"] = json!(60);
+        assert!(session.sync(&msg, 0)["play"].is_null());
+        let moves = json!(["e2e4", "e2e3", "e1d1"]);
+        session.result = Some((session.search().unwrap(), json!({"my_turn":true, "play":moves})));
+        session.settings.best_only = true;
+        for mode in 0..=2 {
+            assert_eq!(session.sync(&msg, mode)["play"], moves);
+        }
+        session.paused = true;
+        assert_eq!(session.sync(&msg, 0)["play"], "paused");
+        session.paused = false;
+        msg["gameId"] = json!("different");
+        assert!(session.sync(&msg, 0)["play"].is_null());
     }
 
     #[test]

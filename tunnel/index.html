@@ -105,11 +105,17 @@ dialog p,#pair p{color:#bbb;margin:10px 0;font-size:14px}
 #pair{margin:12vh auto}
 input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-radius:8px;letter-spacing:6px;font-size:24px;text-align:center}
 #review{margin-top:22px;border-top:1px solid var(--edge);padding-top:18px}
-#review h2{font-size:17px;letter-spacing:-.45px}
-#reviewToggle{width:38px;height:22px;padding:3px;background:#444;border-radius:20px}
-#reviewToggle:before{content:"";display:block;width:16px;height:16px;background:white;border-radius:50%;transition:transform .16s}
-#reviewToggle[aria-checked=true]{background:white}
-#reviewToggle[aria-checked=true]:before{background:#111;transform:translateX(16px)}
+#autoplay{margin-top:20px;border-top:1px solid var(--edge);padding-top:16px}
+#autoplay .row+.row{margin-top:12px;font-size:14px}
+#autoplay input{flex:1;min-width:60px;accent-color:var(--paper)}
+#autoplay output{min-width:44px;text-align:right}
+#autoplay [role=switch]:disabled{opacity:.45}
+#autoplay small{display:block;margin-top:8px}
+#autoplay h2,#review h2{font-size:17px;letter-spacing:-.45px}
+[role=switch]{width:38px;height:22px;padding:3px;background:#444;border-radius:20px}
+[role=switch]:before{content:"";display:block;width:16px;height:16px;background:white;border-radius:50%;transition:transform .16s}
+[role=switch][aria-checked=true]{background:white}
+[role=switch][aria-checked=true]:before{background:#111;transform:translateX(16px)}
 #reviewBody{font-variant-numeric:tabular-nums}
 .metrics{width:100%;margin:14px 0;border-collapse:collapse;border-block:1px solid var(--edge);text-align:right;font-size:15px}
 .metrics th,#recent,#target{font-size:13px;color:#aaa;font-weight:400}
@@ -245,6 +251,15 @@ main:not(.finished) .line{padding:10px 12px}
     <section id="candidates"><h2 class="kicker">Candidate moves</h2>
     <ol id="lines"></ol><p id="empty">Waiting for a position</p>
     </section>
+    <section id="autoplay" hidden>
+      <div class="row"><h2>Auto-Play</h2><button role="switch" aria-checked="false" aria-label="Auto-Play" id="playToggle"></button></div>
+      <div class="row"><span>Move</span><div class="group segment" role="group" aria-label="Candidate rank">
+        <button data-rank="1">Best</button><button data-rank="2">2nd</button><button data-rank="3">3rd</button>
+      </div></div>
+      <div class="row"><label for="delay">Delay</label><input type="range" id="delay" min="1" max="30" step="1"><output for="delay" id="seconds"></output></div>
+      <div class="row"><span>Adaptive Delay</span><button role="switch" aria-checked="false" aria-label="Adaptive Delay" id="adaptiveDelay"></button></div>
+      <small id="playNotice" role="status"></small>
+    </section>
     <section id="review" aria-labelledby="reviewTitle" hidden>
       <div class="row">
         <h2 id="reviewTitle">Move classification</h2>
@@ -287,7 +302,7 @@ main:not(.finished) .line{padding:10px 12px}
 <dialog id="sharing">
   <div class="row"><h2>Share board</h2><button aria-label="Close" id="close">✕</button></div>
   <div id="qr"><!--QR--></div>
-  <p>Scan on the same Wi-Fi, or open this address and enter the PIN.</p>
+  <p>Anyone paired with this PIN can control Auto-Play. Share only with trusted devices on your Wi-Fi.</p>
   <p id="address"></p><strong id="pin"></strong>
   <button id="copy" class="primary">Copy link with PIN</button>
   <p>Read-only · Use a trusted network. Switch to Overlay to stop sharing.</p>
@@ -538,7 +553,36 @@ $('#reviewToggle').onclick=()=>{
   renderReview(current);
   drawBoard();
 };
+function renderPlay(ap) {
+  $('#autoplay').hidden = !ap;
+  if (!ap) return;
+  $('#playToggle').disabled = !ap.available && !ap.enabled;
+  $('#playToggle').setAttribute('aria-checked', String(ap.enabled));
+  $('#adaptiveDelay').setAttribute('aria-checked', String(ap.adaptive));
+  document.querySelectorAll('[data-rank]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.rank)===ap.rank));
+  if (!$('#delay').matches(':active')) {
+    $('#delay').value=ap.delay;
+    $('#delay').oninput();
+  }
+  $('#playNotice').textContent=ap.available?'':'Open a game with Reader 2.4.0 and resume analysis.';
+}
+async function changePlay(command) {
+  try {
+    const r=await fetch('/autoplay',{method:'POST',headers:{'X-Board-Key':key,'X-Board-Control':JSON.stringify(command)}});
+    if (!r.ok) throw Error();
+    last='';
+  } catch {
+    last='';
+    $('#playNotice').textContent='Could not update Auto-Play. Check the connection.';
+  }
+}
+$('#playToggle').onclick=()=>changePlay({Enabled:!current.autoplay.enabled});
+$('#adaptiveDelay').onclick=()=>changePlay({Adaptive:!current.autoplay.adaptive});
+document.querySelectorAll('[data-rank]').forEach(b=>b.onclick=()=>changePlay({Rank:Number(b.dataset.rank)}));
+$('#delay').oninput=()=>$('#seconds').value=($('#delay').value/10).toFixed(1)+' s';
+$('#delay').onchange=()=>changePlay({Delay:Number($('#delay').value)});
 function render(data) {
+  renderPlay(data.review?.outcome ? null : data.autoplay);
   const lines=data.review?.outcome ? [] : data.lines||[];
   if (!data.review?.outcome && !lines.length && data.best_move) lines.push({mv:data.best_move,eval:data.eval});
   if(current.fen!==data.fen || current.engine!==data.engine) selected=0;
