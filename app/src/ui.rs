@@ -1143,7 +1143,8 @@ pub unsafe fn render_panel(
             text(g, "UnThinkingChess", 10.0 * sc * tx_scale, true, th.text_w, pad + 28.0 * sc, 0.0, 98.0 * sc, head_h, 0);
 
             let b = compute_hits(s, fw, sc, fh);
-            let turn_lbl = if !s.enabled { "Paused" } else if s.my_turn { "Your turn" } else { "Opp turn" };
+            let turn_lbl = if !s.enabled { "Paused" } else if s.review.outcome.is_some() { "Game over" }
+                else if s.my_turn { "Your turn" } else { "Opp turn" };
             let turn_col = if !s.enabled { th.text_m } else if s.my_turn { th.accent_hi } else { C_ORANGE };
             let turn_bg = if !s.enabled { th.card } else if s.my_turn { th.on_bg } else { C_ON_O_BG };
             let eval_slot = if s.enabled && !s.head_eval.is_empty() { 50.0 * sc } else { 0.0 };
@@ -1264,12 +1265,20 @@ pub unsafe fn render_panel(
                 fill_circle(g, if s.move_class { ink } else { C_TEXT_W }, mc_kx, mc_sw_y + 2.0 * sc, 12.0 * sc, 12.0 * sc);
 
                 let sy = b.move_class.y + b.move_class.height + 9.0 * sc;
-                text(g, &format!("{} \u{00B7} {} \u{00B7} {}", s.my_color, s.phase, s.material), 9.8 * sc * tx_scale, false, th.text_s, pad, sy, 195.0 * sc, 16.0 * sc, 0);
-                text(g, &format!("{}% acc", s.review.accuracy()), 10.4 * sc * tx_scale, true, th.accent_hi, pad + 195.0 * sc, sy, fw - pad * 2.0 - 195.0 * sc, 16.0 * sc, 2);
+                let info = if s.review.outcome.is_some() {
+                    s.review.summary()
+                } else if let Some(opp) = s.review.opponent_accuracy() {
+                    let target = s.review.target.map_or(String::new(), |n| format!(" · Target {n}%"));
+                    format!("Opponent {opp}%{target}")
+                } else { format!("{} · {} · {}", s.my_color, s.phase, s.material) };
+                let accuracy = s.review.player_accuracy();
+                let score = accuracy.map_or("–".into(), |n| format!("You {n}%"));
+                text(g, &info, 9.4 * sc * tx_scale, false, th.text_s, pad, sy, fw - pad * 2.0 - 64.0 * sc, 16.0 * sc, 0);
+                text(g, &score, 10.4 * sc * tx_scale, true, th.accent_hi, fw - pad - 64.0 * sc, sy, 64.0 * sc, 16.0 * sc, 2);
 
                 let ab_y = sy + 20.0 * sc;
                 fill_rr(g, th.track, pad, ab_y, fw - pad * 2.0, 6.0 * sc, 3.0 * sc);
-                fill_rr(g, th.accent, pad, ab_y, (fw - pad * 2.0) * (s.review.accuracy().clamp(0, 100) as f32 / 100.0), 6.0 * sc, 3.0 * sc);
+                fill_rr(g, th.accent, pad, ab_y, (fw - pad * 2.0) * (accuracy.unwrap_or_default() as f32 / 100.0), 6.0 * sc, 3.0 * sc);
 
                 // Clean 2x4 grid of move classification badges (no cramped 1x8)
                 let chip_y = ab_y + 12.0 * sc;

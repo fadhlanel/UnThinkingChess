@@ -132,7 +132,7 @@ struct DomSnap {
     pos: Position,
     my_color: Color,
     game_id: String,
-    result: String,
+    report: crate::review::Report,
     coach_blocked: bool,
     site: String,
 }
@@ -484,7 +484,7 @@ fn handle_payload(body: &str) -> Option<String> {
             pos,
             my_color,
             game_id: format!("{site}/{}", payload["gameId"].as_str().unwrap_or_default()),
-            result: payload["gameResult"].as_str().unwrap_or_default().to_owned(),
+            report: crate::review::Report::read(&payload),
             coach_blocked,
             site: site.clone(),
         });
@@ -632,7 +632,7 @@ fn engine_loop() {
         if !TAB_VISIBLE.load(Ordering::Relaxed) || last_dom == 0 || now.saturating_sub(last_dom) > TAB_STALE_MS {
             continue;
         }
-        let (bfg, enabled, show_opp, show_arrows, mc_en, best_only, depth, human_elo, bcat, bidx, sc, ah, reset_req, eng_mode, sf_path, adaptive, ratings) = {
+        let (bfg, enabled, show_opp, show_arrows, mc_en, best_only, depth, human_elo, bcat, bidx, sc, ah, reset_req, eng_mode, sf_path, adaptive) = {
             let mut st = app().lock().unwrap();
             let rr = st.reset_stats;
             if rr { st.reset_stats = false; }
@@ -641,7 +641,7 @@ fn engine_loop() {
                 st.state.move_class, st.state.best_only, st.state.depth, st.state.human_elo,
                 st.state.book_cat, st.state.book_idx, st.scale, st.arrows_hwnd, rr,
                 st.state.engine_mode.clone(), st.state.stockfish_path.clone(),
-                st.state.adaptive, engine::ratings(&st.state.players),
+                st.state.adaptive,
             )
         };
         if reset_req {
@@ -654,7 +654,7 @@ fn engine_loop() {
             stockfish_path: Some(sf_path).filter(|p| !p.trim().is_empty()),
         });
 
-        let (bbox, pos, my_color, site, game_id, reported) = {
+        let (bbox, observed, my_color, site, game_id, reported) = {
             let guard = dom().lock().unwrap();
             let Some(ref d) = *guard else { continue; };
             if d.coach_blocked || d.pos.sq.iter().all(|s| s.is_none()) {
@@ -668,9 +668,10 @@ fn engine_loop() {
                 st.state.rev = st.state.rev.wrapping_add(1);
                 continue;
             }
-            (d.box_, d.pos.clone(), d.my_color, d.site.clone(), d.game_id.clone(), d.result.clone())
+            (d.box_, d.pos.clone(), d.my_color, d.site.clone(), d.game_id.clone(), d.report.clone())
         };
-        let change = game.observe(&pos, my_color, &game_id, &reported, &engine);
+        let change = game.observe(&observed, my_color, &game_id, &reported, &engine);
+        let pos = game.position().clone();
         let changed = change.changed;
         let finished = game.review.outcome.is_some();
         let classify = !finished && (mc_en || adaptive || display::mode() != 0);
@@ -720,18 +721,19 @@ fn engine_loop() {
         }
 
         let active_turn = !finished && enabled && (my_turn || show_opp);
-        let level = if adaptive { game.review.adaptive_level(human_elo, ratings) } else { human_elo };
+        let level = game.review.configure_auto(human_elo, adaptive.then_some(reported.ratings));
+        let desired = if my_turn { game.review.desired_loss() } else { None };
         let (eff_d, eff_ms) = engine::limits(level, depth);
         use std::hash::{Hash, Hasher};
         let mut config = std::collections::hash_map::DefaultHasher::new();
-        (level, &engine_path, classify).hash(&mut config);
+        (level, &engine_path, classify, desired.is_some(), pos.ep).hash(&mut config);
         let search_key = config.finish() ^ pos.hash() ^ ((eff_d as u64) << 48) ^ ((bcat as u64) << 40) ^ ((bidx as u64) << 32);
 
         let mut lines = if active_turn || classify {
             if cached_key == search_key && (!cached_lines.is_empty() || human_elo == 0) {
                 cached_lines.clone()
             } else {
-                let found = engine.search(&pos, eff_d, eff_ms);
+                let found = engine.candidates(&pos, eff_d, eff_ms, desired.is_some());
                 if active_turn && human_elo > 0 && !found.is_empty() && changed {
                     let gap = found.get(1).map(|s| (found[0].win - s.win).abs()).unwrap_or(50.0);
                     let spread = found.get(2).map(|s| (found[0].win - s.win).abs()).unwrap_or(10.0);
@@ -741,7 +743,7 @@ fn engine_loop() {
                     std::thread::sleep(Duration::from_millis(delay));
                 }
                 game.lines = if classify {
-                    if eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
+                    if desired.is_some() || eff_d >= 7 || found.is_empty() { found.clone() } else { engine.search(&pos, 7, 450) }
                 } else {
                     Vec::new()
                 };
@@ -768,7 +770,11 @@ fn engine_loop() {
         });
         for (i, l) in lines.iter_mut().enumerate() { l.rank = (i + 1) as i32; }
 
-        if adaptive { engine::human_order(&mut lines, level, pos.hash()); }
+        let evaluation = lines.first().cloned();
+        if adaptive && my_turn {
+            engine::human_order(&mut lines, level, game.choice_seed(), desired);
+            lines.truncate(3);
+        }
         // Optional opening book override promoted cleanly to #1
         if active_turn && human_elo != 0 && !lines.is_empty() {
             if let Some(bmv) = openings::lookup(&pos, bcat, bidx) {
@@ -835,7 +841,7 @@ fn engine_loop() {
         } else {
             Vec::new()
         };
-        let eval_wp = if let Some(top) = lines.first() {
+        let eval_wp = if let Some(top) = evaluation.as_ref() {
             if let Some(m) = top.mate {
                 let wm = if pos.turn == Color::White { m > 0 } else { m < 0 };
                 if wm { 96.0 } else { 4.0 }
@@ -847,7 +853,7 @@ fn engine_loop() {
 
         // A position can change while Stockfish is running.
         if !TAB_VISIBLE.load(Ordering::Relaxed) || !dom().lock().unwrap().as_ref().is_some_and(|d|
-            !d.coach_blocked && d.game_id == game_id && d.pos == pos && d.my_color == my_color && d.result == reported
+            !d.coach_blocked && d.game_id == game_id && d.pos == observed && d.my_color == my_color && d.report == reported
         ) { continue; }
         {
             let mut st = app().lock().unwrap();
@@ -867,6 +873,9 @@ fn engine_loop() {
                     unsafe { SetTimer(ah, 3, 25, null_mut()); }
                 }
             }
+            if !st.state.review.notice.is_empty() && game.review.notice.is_empty() {
+                st.state.note.clear();
+            }
             st.state.review = game.review.clone();
             if change.reset || finished {
                 st.state.opp_notify.clear();
@@ -875,9 +884,9 @@ fn engine_loop() {
             }
             st.state.eval_white_pct = eval_wp;
             st.state.head_eval = rows.first().map(|r| r.eval.clone()).unwrap_or_default();
-            st.state.subtitle = if my_turn { "BEST MOVES".into() } else { "OPPONENT MOVES".into() };
+            st.state.subtitle = if !my_turn { "OPPONENT MOVES" } else if adaptive { "SUGGESTIONS" } else { "BEST MOVES" }.into();
             st.state.status = if finished {
-                "Game finished".into()
+                game.review.summary()
             } else if active_turn && human_elo == 0 && rows.is_empty() && !pos.legal_moves().is_empty() {
                 "Stockfish unavailable - check path".into()
             } else if !enabled {
@@ -889,7 +898,9 @@ fn engine_loop() {
             };
             st.state.rows = rows;
             st.state.arrows = arrows;
-            if let Some(n) = note_up { st.state.note = n; }
+            if !game.review.notice.is_empty() {
+                st.state.note = game.review.notice.into();
+            } else if let Some(n) = note_up { st.state.note = n; }
             st.state.badge = badge;
             if let Some(o) = opp_up { st.state.opp_notify = o; }
             st.state.rev = st.state.rev.wrapping_add(1);

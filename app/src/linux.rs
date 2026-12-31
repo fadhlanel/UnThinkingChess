@@ -87,7 +87,7 @@ struct Board {
     black: bool,
     site: String,
     game_id: String,
-    result: String,
+    report: crate::review::Report,
 }
 
 #[derive(Clone, PartialEq)]
@@ -96,7 +96,7 @@ struct Search {
     level: i32,
     depth: i32,
     reset: u64,
-    ratings: Option<[Option<i32>; 2]>,
+    adaptive: bool,
 }
 
 #[derive(Default)]
@@ -122,7 +122,7 @@ impl Session {
             level: self.settings.level,
             depth: self.settings.depth,
             reset: self.reset,
-            ratings: self.settings.adaptive.then(|| engine::ratings(&self.players)),
+            adaptive: self.settings.adaptive,
         })
     }
 
@@ -172,7 +172,7 @@ impl Session {
                                 black: msg["myColor"] == "b",
                                 site: msg["site"].as_str().unwrap_or_default().to_owned(),
                                 game_id: msg["gameId"].as_str().unwrap_or_default().to_owned(),
-                                result: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
+                                report: crate::review::Report::read(msg),
                             },
                             Instant::now(),
                         )
@@ -262,14 +262,17 @@ fn analyze() {
         let me = if board.black { chess::Color::Black } else { chess::Color::White };
         let kind = if level == 0 { engine::EngineKind::Stockfish } else { engine::EngineKind::Builtin };
         let engine = engine::Engine::new(engine::EngineConfig { kind, stockfish_path: None });
-        game.observe(&pos, me, &format!("{}/{}", board.site, board.game_id), &board.result, &engine);
-        let level = search.ratings.map_or(level, |r| game.review.adaptive_level(level, r));
+        game.observe(&pos, me, &format!("{}/{}", board.site, board.game_id), &board.report, &engine);
+        let pos = game.position().clone();
+        let level = game.review.configure_auto(level, search.adaptive.then_some(board.report.ratings));
+        let desired = if pos.turn == me { game.review.desired_loss() } else { None };
         let (depth, ms) = engine::limits(level, search.depth);
         let finished = game.review.outcome.is_some();
-        let lines = if finished { Vec::new() } else { engine.search(&pos, depth, ms) };
+        let lines = if finished { Vec::new() } else { engine.candidates(&pos, depth, ms, desired.is_some()) };
         let mut candidates = lines.clone();
-        if search.ratings.is_some() {
-            engine::human_order(&mut candidates, level, pos.hash());
+        if search.adaptive && pos.turn == me {
+            engine::human_order(&mut candidates, level, game.choice_seed(), desired);
+            candidates.truncate(3);
         }
         let rows: Vec<_> = candidates
             .iter()
@@ -281,10 +284,11 @@ fn analyze() {
                 })
             })
             .collect();
-        let status = if !rows.is_empty() {
+        let summary = game.review.summary();
+        let status = if !summary.is_empty() {
+            summary.as_str()
+        } else if !rows.is_empty() {
             "Live"
-        } else if finished {
-            "Game over"
         } else if level == 0 {
             "Stockfish unavailable"
         } else {
@@ -300,7 +304,7 @@ fn analyze() {
         });
         SESSION.lock().unwrap().result = Some((search, data));
         // The extra review pass must not delay the live arrows.
-        game.lines = if !lines.is_empty() && depth < 7 { engine.search(&pos, 7, 450) } else { lines };
+        game.lines = if desired.is_none() && !lines.is_empty() && depth < 7 { engine.search(&pos, 7, 450) } else { lines };
     }
 }
 

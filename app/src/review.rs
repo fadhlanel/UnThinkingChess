@@ -75,6 +75,37 @@ pub struct Review {
     loss: f64,
     opponent_total: u32,
     opponent_loss: f64,
+    opponent_best: u32,
+    pub target: Option<i32>,
+    delta: [Option<i32>; 2],
+    pub notice: &'static str,
+}
+
+// Clock ticks alone must not trigger another engine search.
+#[derive(Clone, Default, PartialEq)]
+pub struct Report {
+    score: String,
+    reason: &'static str,
+    pub ratings: [Option<i32>; 2],
+    delta: [Option<i32>; 2],
+}
+
+impl Report {
+    pub fn read(msg: &Value) -> Self {
+        Self {
+            score: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
+            reason: match msg["gameReason"].as_str() {
+                Some("timeout") => "Time expired",
+                Some("repetition") => "Repetition",
+                Some("resignation") => "Resignation",
+                Some("zero") => "Clock at zero",
+                _ => "",
+            },
+            ratings: crate::engine::ratings(&msg["players"]),
+            delta: ["you", "opponent"].map(|side| msg["players"][side]["delta"]
+                .as_i64().filter(|v| (-1000..=1000).contains(v)).map(|v| v as i32)),
+        }
+    }
 }
 
 fn accuracy(total: u32, loss: f64) -> i32 {
@@ -90,6 +121,8 @@ impl Review {
         self.loss = 0.0;
         self.opponent_loss = 0.0;
         self.opponent_total = 0;
+        self.opponent_best = 0;
+        self.target = None;
         self.badge = None;
         self.last.clear();
     }
@@ -98,15 +131,48 @@ impl Review {
         accuracy(self.total, self.loss)
     }
 
-    // Weight the player's rating most. Phase in the observed accuracy gap only
-    // after three rated moves on each side, capping its impact at 200 points.
-    pub fn adaptive_level(&self, fallback: i32, [mine, theirs]: [Option<i32>; 2]) -> i32 {
+    pub fn player_accuracy(&self) -> Option<i32> {
+        (self.total > 0).then(|| self.accuracy())
+    }
+
+    pub fn opponent_accuracy(&self) -> Option<i32> {
+        (self.opponent_total > 0).then(|| accuracy(self.opponent_total, self.opponent_loss))
+    }
+
+    pub fn configure_auto(&mut self, fallback: i32, ratings: Option<[Option<i32>; 2]>) -> i32 {
+        self.target = None;
+        let Some([mine, theirs]) = ratings else { return fallback };
         let base = mine.unwrap_or(fallback);
         let gap = (theirs.unwrap_or(base) - base).clamp(-600, 600);
-        let samples = self.total.min(self.opponent_total).saturating_sub(2).min(8) as i32;
-        let diff = self.accuracy() - accuracy(self.opponent_total, self.opponent_loss);
-        let adjustment = (diff * 8).clamp(-200, 200) * samples / 8;
-        ((base + gap / 4 + adjustment).clamp(200, 2000) + 25) / 50 * 50
+        let mut level = base + gap / 4;
+        if self.total.min(self.opponent_total) >= 3 {
+            let opp = accuracy(self.opponent_total, self.opponent_loss);
+            // Aim a third of the way from the opponent's accuracy to 100.
+            let bonus = ((base - 1200) / 400).clamp(-2, 2) - gap / 150;
+            let target = (opp + (100 - opp + 1) / 3 + bonus).clamp(45, 97);
+            self.target = Some(target);
+            level += ((target - self.accuracy()) * 10).clamp(-300, 300);
+        }
+        (level.clamp(200, 2000) + 25) / 50 * 50
+    }
+
+    // Invert accuracy() to budget expected points lost per move. Correct a
+    // running gap gradually instead of trying to offset it in a single move.
+    pub fn desired_loss(&self) -> Option<f64> {
+        let target = self.target? as f64;
+        let average = -((target + 3.1669) / 103.1668).ln() / 0.04354;
+        let observed = self.loss / self.total as f64;
+        Some((average + (average - observed) * 1.5).clamp(0., 16.))
+    }
+
+    pub fn summary(&self) -> String {
+        let label = match self.outcome {
+            Some("win") => "Won", Some("loss") => "Lost", Some("draw") => "Draw",
+            Some("aborted") => return "Game aborted".into(),
+            Some(_) => "Game over", None => return self.notice.into(),
+        };
+        let elo = self.delta[0].map_or(String::new(), |v| format!(" · Elo {v:+}"));
+        format!("{label} · {}{elo} · {} best", self.reason, self.counts.best)
     }
 
     pub fn json(&self) -> Value {
@@ -116,7 +182,10 @@ impl Review {
             "badge": self.badge.as_ref().map(|g| json!({
                 "id":g.id, "square":chess::sq_name(g.to), "kind":g.kind, "symbol":g.symbol, "color":g.color
             })),
-            "accuracy": (self.total > 0).then(|| self.accuracy()), "total": self.total,
+            "accuracy": self.player_accuracy(), "total": self.total,
+            "opponent_accuracy": self.opponent_accuracy(), "opponent_total": self.opponent_total,
+            "opponent_best": self.opponent_best, "target": self.target, "notice": self.notice,
+            "elo_delta": {"you": self.delta[0], "opponent": self.delta[1]},
             "counts": {
                 "brilliant": c.brilliant, "great": c.great, "best": c.best, "book": c.book,
                 "good": c.good, "inaccuracy": c.inaccuracy, "mistake": c.mistake, "blunder": c.blunder
@@ -147,7 +216,10 @@ impl Review {
 pub struct Game {
     id: String,
     player: Option<Color>,
-    position: Option<Position>,
+    history: Vec<Position>,
+    repetitions: usize,
+    last_score: String,
+    initial_ratings: [Option<i32>; 2],
     pub lines: Vec<Line>,
     pub review: Review,
 }
@@ -222,27 +294,41 @@ fn grade(engine: &Engine, pb: &Position, pos: &Position, mv: Move, lines: &[Line
 }
 
 impl Game {
+    pub fn choice_seed(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut seed = std::collections::hash_map::DefaultHasher::new();
+        (&self.id, self.position().hash(), self.history.len()).hash(&mut seed);
+        seed.finish()
+    }
+
+    pub fn position(&self) -> &Position {
+        self.history.last().expect("position after observe")
+    }
+
     // A board heartbeat or a late site result must never count a move twice.
-    pub fn observe(&mut self, pos: &Position, me: Color, id: &str, reported: &str, engine: &Engine) -> Change {
-        let different = self.position.as_ref().is_none_or(|p| p.sq != pos.sq);
-        let starting_board = different &&
-            pos.to_fen().starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR ");
-        let reset = self.id != id || self.player != Some(me) || starting_board;
+    pub fn observe(&mut self, pos: &Position, me: Color, id: &str, report: &Report, engine: &Engine) -> Change {
+        let previous = self.history.last();
+        let different = previous.is_none_or(|p| p.sq != pos.sq);
+        let played_move = previous.filter(|_| different && self.review.outcome.is_none())
+            .and_then(|p| p.legal_moves().into_iter().find(|&mv| p.make_move(mv).sq == pos.sq));
+        // Returning both knights to their home squares is a legal repetition.
+        let reset = self.id != id || self.player != Some(me) || (different && played_move.is_none()
+            && pos.to_fen().starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR "));
         if reset {
             *self = Self { id: id.into(), player: Some(me), ..Self::default() };
         }
-        let changed = reset || different || self.position.as_ref().is_some_and(|p| p.turn != pos.turn);
+        // A legal transition establishes the next turn even when the clock
+        // still highlights the previous player or disappears at game end.
+        let changed = reset || different || (self.history.len() == 1 && self.position().turn != pos.turn);
         let mut played = None;
         let mut next = pos.clone();
         if different && self.review.outcome.is_none() {
             self.review.badge = None;
-            if let Some(pb) = &self.position {
-                if let Some(mv) = pb.legal_moves().into_iter().find(|&mv| pb.make_move(mv).sq == pos.sq) {
-                    // The browser only supplies placement and turn. Keep the en passant
-                    // square for a following capture when we observed the double push.
-                    next.ep = pb.make_move(mv).ep;
+            if let Some(pb) = self.history.last() {
+                if let Some(mv) = played_move {
+                    next = pb.make_move(mv);
                     let text = chess::describe_move(pb, mv);
-                    let grade = grade(engine, pb, pos, mv, &self.lines);
+                    let grade = grade(engine, pb, &next, mv, &self.lines);
                     if let Some((key, symbol, color, loss)) = grade {
                         use std::sync::atomic::{AtomicUsize, Ordering};
                         static NEXT: AtomicUsize = AtomicUsize::new(1);
@@ -257,23 +343,84 @@ impl Game {
                         } else {
                             self.review.opponent_total += 1;
                             self.review.opponent_loss += loss;
+                            self.review.opponent_best += u32::from(key == "best");
                         }
                     }
                     played = Some(Played { by: pb.turn, text, grade });
                 }
             }
         }
-        if (changed || !reported.is_empty()) && matches!(self.review.outcome, None | Some("finished")) {
-            if let Some((outcome, reason)) = result(&next, me, reported) {
-                self.review.outcome = Some(outcome);
-                self.review.reason = reason;
-            }
-        }
         if changed {
-            self.position = Some(next);
+            if !different && !reset {
+                // A delayed turn correction is not a move.
+                next = self.history.pop().unwrap();
+                next.turn = pos.turn;
+            } else if played.is_none() {
+                // A skipped position or replay seek breaks the observed sequence.
+                self.history.clear();
+            }
+            // An en passant target distinguishes positions only for a legal capture.
+            if let Some(ep) = next.ep {
+                if !next.legal_moves().iter().any(|m| m.to == ep && m.from % 8 != ep % 8
+                    && next.sq[m.from as usize].is_some_and(|p| p.kind == PieceKind::Pawn)) {
+                    next.ep = None;
+                }
+            }
+            self.repetitions = 1 + self.history.iter().filter(|p| **p == next).count();
+            self.history.push(next);
             self.lines.clear();
         }
+        self.update_result(me, report, changed);
         Change { changed, played, reset }
+    }
+
+    fn update_result(&mut self, me: Color, report: &Report, changed: bool) {
+        let repeated = self.repetitions >= 3;
+        let automatic = self.repetitions >= 5 || (repeated && self.id.starts_with("Chess.com/"));
+        let score = report.score.as_str();
+        let site_final = matches!(score, "1-0" | "0-1" | "1/2-1/2" | "aborted");
+        let new_score = !score.is_empty() && score != self.last_score;
+        if (changed && self.review.outcome.is_none()) || (new_score && (site_final || self.review.outcome.is_none())) {
+            score.clone_into(&mut self.last_score);
+            let outcome = if automatic && !site_final {
+                Some(("draw", "Repetition"))
+            } else {
+                result(self.position(), me, score)
+            };
+            if let Some((outcome, reason)) = outcome {
+                self.review.reason = reason;
+                self.review.outcome = Some(outcome);
+            }
+        }
+        // A result header may arrive before its subtitle or rating changes.
+        if matches!(self.review.reason, "White won" | "Black won" | "Draw reported by site") {
+            if matches!(report.reason, "Time expired" | "Resignation") {
+                self.review.reason = report.reason;
+            } else if self.review.outcome == Some("draw") && (repeated || report.reason == "Repetition") {
+                self.review.reason = "Repetition";
+            }
+        }
+        self.review.notice = if self.review.outcome.is_some() { "" }
+            else if matches!(report.reason, "Clock at zero" | "Time expired") { "Clock at zero · awaiting result" }
+            else if repeated { "Threefold repetition · draw claim available" }
+            else { "" };
+        for (i, rating) in report.ratings.iter().copied().enumerate() {
+            if self.review.outcome.is_none() {
+                self.initial_ratings[i] = self.initial_ratings[i].or(rating);
+            } else if self.review.outcome != Some("aborted") {
+                // A signed change from the site takes precedence. The same rating
+                // after the game can also mean it has not been updated yet.
+                if let Some(delta) = report.delta[i] {
+                    self.review.delta[i] = Some(delta);
+                    self.initial_ratings[i] = None;
+                } else if let Some((start, end)) = self.initial_ratings[i].zip(rating) {
+                    let difference = end - start;
+                    if difference != 0 && difference.abs() <= 1000 {
+                        self.review.delta[i] = Some(difference);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -295,37 +442,150 @@ mod tests {
     fn adaptive_strength_uses_both_ratings_and_observed_accuracy() {
         let mut review = Review::default();
         let ratings = [Some(1200), Some(1600)];
-        assert_eq!(review.adaptive_level(1000,[None,None]),1000);
-        assert_eq!(review.adaptive_level(1000,ratings),1300);
+        assert_eq!(review.configure_auto(1000,Some([None,None])),1000);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
         review.total = 2;
         review.opponent_total = 2;
         review.loss = 40.;
-        assert_eq!(review.adaptive_level(1000,ratings),1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
+        assert_eq!(review.desired_loss(), None);
         review.total = 10;
         review.opponent_total = 10;
         review.loss = 200.;
-        assert_eq!(review.adaptive_level(1000,ratings),1100);
+        assert!(review.configure_auto(1000,Some(ratings)) > 1300);
+        assert_eq!(review.desired_loss(), Some(0.));
         review.loss = 0.;
         review.opponent_loss = 200.;
-        assert_eq!(review.adaptive_level(1000,ratings),1500);
-        assert_eq!(review.adaptive_level(1000,[Some(2300),None]),2000);
+        assert!(review.configure_auto(1000,Some(ratings)) < 1300);
+        assert!(review.desired_loss().unwrap() > 8.);
+        assert_eq!(review.configure_auto(1000,Some([Some(2300),None])),2000);
         review.clear_counts();
-        assert_eq!(review.adaptive_level(1000,ratings),1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
+    }
+
+    #[test]
+    fn calibrated_choices_track_a_50_percent_opponent_without_editing_scores() {
+        let mut r = Review { total:3, opponent_total:3, opponent_loss:45.6, ..Review::default() };
+        let ratings = Some([Some(1200),Some(1200)]);
+        assert_eq!(r.opponent_accuracy(), Some(50));
+        let mut lines = Vec::new();
+        for i in 0..=23 {
+            let mut l = top("e2e4");
+            l.win -= i as f64;
+            l.rank += i;
+            lines.push(l);
+        }
+        for n in 0..36u64 {
+            let level = r.configure_auto(1200, ratings);
+            assert_eq!(r.target, Some(67));
+            let mut choices = lines.clone();
+            let seed = n.wrapping_mul(0x9e3779b97f4a7c15);
+            let before = r.accuracy();
+            crate::engine::human_order(&mut choices, level, seed, r.desired_loss());
+            assert_eq!(before, r.accuracy());
+            let loss = lines[0].win - choices[0].win;
+            assert!(loss <= 19.);
+            r.record("good", loss, "e4");
+        }
+        assert!((65..=70).contains(&r.accuracy()), "{}", r.accuracy());
+        r.configure_auto(1200, Some([Some(1600),Some(1200)]));
+        assert!(r.target.unwrap() > 67);
+        r.configure_auto(1200, Some([Some(1200),Some(1600)]));
+        assert!(r.target.unwrap() < 67);
+        assert_eq!(r.configure_auto(800,None),800);
+        assert_eq!(r.target,None);
+    }
+
+    #[test]
+    fn repeated_positions_count_once_and_do_not_restart_the_game() {
+        let e = engine();
+        for (site, cycles) in [("Chess.com/1",2),("Lichess/1",4)] {
+            let mut g = Game::default();
+            let mut p = Position::from_fen(START).unwrap();
+            let me = Color::White;
+            let report = Report::default();
+            g.observe(&p,me,site,&report,&e);
+            for n in 1..=cycles {
+                for uci in ["g1f3","g8f6","f3g1","f6g8"] {
+                    let line = top(uci);
+                    p = p.make_move(line.mv);
+                    g.lines = vec![line];
+                    assert!(!g.observe(&p,me,site,&report,&e).reset);
+                    assert!(!g.observe(&p,me,site,&report,&e).changed);
+                }
+                assert_eq!(g.repetitions,n+1);
+                assert_eq!(g.review.total as usize,2*n);
+                if n < cycles { assert_eq!(g.review.outcome,None); }
+                if n == 2 && cycles == 4 { assert!(g.review.notice.contains("claim")); }
+            }
+            assert_eq!(g.review.outcome,Some("draw"));
+            assert_eq!(g.review.reason,"Repetition");
+            assert!(g.observe(&p,me,"new",&report,&e).reset);
+            assert_eq!(g.repetitions,1);
+        }
+    }
+
+    #[test]
+    fn returning_a_rook_does_not_restore_castling_or_count_as_a_repeat() {
+        let mut g = Game::default();
+        let e = engine();
+        let mut p = Position::from_fen("4k1n1/8/8/8/8/8/8/4K2R w K - 0 1").unwrap();
+        g.observe(&p,Color::White,"a",&Report::default(),&e);
+        for uci in ["h1h2","g8f6","h2h1","f6g8"] {
+            p = p.make_move(top(uci).mv);
+            let inferred = Position::from_fen(&p.to_fen()).unwrap();
+            g.observe(&inferred,Color::White,"a",&Report::default(),&e);
+        }
+        assert_eq!(g.position().castling,0);
+        assert_eq!(g.repetitions,1);
+    }
+
+    #[test]
+    fn clock_and_late_rating_changes_are_scoped_to_the_game() {
+        let e = engine();
+        let mut g = Game::default();
+        let p = Position::from_fen(START).unwrap();
+        let me = Color::Black;
+        let mut msg = json!({"players":{"you":{"rating":1200},"opponent":{"rating":1300}},
+            "gameReason":"zero"});
+        g.observe(&p,me,"a",&Report::read(&msg),&e);
+        assert_eq!(g.review.outcome,None);
+        assert!(g.review.notice.contains("awaiting"));
+        msg["gameResult"] = json!("0-1");
+        g.observe(&p,me,"a",&Report::read(&msg),&e);
+        assert_eq!(g.review.outcome,Some("win"));
+        assert_eq!(g.review.delta,[None,None]);
+        msg["gameReason"] = json!("timeout");
+        msg["players"]["you"]["rating"] = json!(1210);
+        msg["players"]["opponent"]["delta"] = json!(-9);
+        g.observe(&p,me,"a",&Report::read(&msg),&e);
+        assert_eq!(g.review.delta,[Some(10),Some(-9)]);
+        assert_eq!(g.review.reason,"Time expired");
+        g.observe(&p,me,"a",&Report::default(),&e);
+        assert!(g.review.summary().contains("Elo +10"));
+        g.observe(&p,me,"b",&Report::default(),&e);
+        assert_eq!(g.review.delta,[None,None]);
+        msg["gameResult"] = json!("1/2-1/2");
+        g.observe(&p,me,"b",&Report::read(&msg),&e);
+        assert_eq!(g.review.outcome,Some("draw"));
+        assert_eq!(g.review.reason,"Time expired");
     }
 
     #[test]
     fn human_candidates_keep_decisive_moves_and_the_original_review_order() {
         let original = vec![top("e2e4"),top("d2d4")];
         let mut displayed = original.clone();
-        crate::engine::human_order(&mut displayed,800,0);
+        crate::engine::human_order(&mut displayed,800,0,None);
         assert_eq!(displayed[0].mv.uci(),"d2d4");
         assert_eq!(original[0].mv.uci(),"e2e4");
         displayed[1].win = 20.;
-        crate::engine::human_order(&mut displayed,200,0);
+        crate::engine::human_order(&mut displayed,200,0,None);
         assert_eq!(displayed[0].mv.uci(),"d2d4");
         displayed[0].mate = Some(2);
         displayed[1].win = 50.;
-        crate::engine::human_order(&mut displayed,200,0);
+        crate::engine::human_order(&mut displayed,200,0,None);
+        assert_eq!(displayed[0].mate,Some(2));
+        crate::engine::human_order(&mut displayed,200,u64::MAX,Some(16.));
         assert_eq!(displayed[0].mate,Some(2));
     }
 
@@ -337,16 +597,16 @@ mod tests {
         let mut sacrifice = top("d1d7");
         sacrifice.win = 78.;
         let after = start.make_move(sacrifice.mv);
-        game.observe(&start, Color::White, "a", "", &e);
+        game.observe(&start, Color::White, "a", &Report::default(), &e);
         game.lines = vec![sacrifice, top("d1c2")];
-        game.observe(&after, Color::White, "a", "", &e);
+        game.observe(&after, Color::White, "a", &Report::default(), &e);
         let badge = game.review.json()["badge"].clone();
         assert_eq!(badge["kind"], "brilliant");
         assert_eq!(badge["square"], "d7");
         assert_eq!(badge["symbol"], "!!");
-        game.observe(&after, Color::White, "a", "", &e);
+        game.observe(&after, Color::White, "a", &Report::default(), &e);
         assert_eq!(game.review.json()["badge"],badge);
-        game.observe(&after, Color::White, "b", "", &e);
+        game.observe(&after, Color::White, "b", &Report::default(), &e);
         assert!(game.review.badge.is_none());
     }
 
@@ -374,26 +634,27 @@ mod tests {
         let a = start.make_move(top("e2e4").mv);
         let b = a.make_move(top("e7e5").mv);
         let me = Color::White;
-        game.observe(&start, me, "1", "", &e);
+        game.observe(&start, me, "1", &Report::default(), &e);
         assert_eq!(game.review.json()["accuracy"], Value::Null);
         game.lines = vec![top("e2e4")];
-        game.observe(&a, me, "1", "", &e);
-        game.observe(&a, me, "1", "", &e);
+        game.observe(&a, me, "1", &Report::default(), &e);
+        game.observe(&a, me, "1", &Report::default(), &e);
         game.lines = vec![top("e7e5")];
-        game.observe(&b, me, "1", "", &e);
+        game.observe(&b, me, "1", &Report::default(), &e);
         assert_eq!(game.review.json()["badge"]["square"],"e5");
-        game.observe(&b, me, "1", "0-1", &e);
-        game.observe(&b, me, "1", "", &e);
+        game.observe(&b, me, "1", &Report::read(&json!({"gameResult":"0-1"})), &e);
+        game.observe(&b, me, "1", &Report::default(), &e);
         assert_eq!(game.review.outcome, Some("loss"));
         assert_eq!(game.review.total, 1);
         assert_eq!(game.review.accuracy(), 100);
+        assert_eq!(game.review.json()["opponent_accuracy"],100);
         assert_eq!(game.review.json()["counts"].as_object().unwrap().values()
             .map(|v| v.as_u64().unwrap()).sum::<u64>(), 1);
-        assert!(game.observe(&start, me, "1", "", &e).reset);
+        assert!(game.observe(&start, me, "1", &Report::default(), &e).reset);
         assert_eq!(game.review.total, 0);
         assert_eq!(game.review.outcome, None);
-        game.observe(&a, me, "1", "1-0", &e);
-        assert!(game.observe(&a, me, "2", "", &e).reset);
+        game.observe(&a, me, "1", &Report::read(&json!({"gameResult":"1-0"})), &e);
+        assert!(game.observe(&a, me, "2", &Report::default(), &e).reset);
         assert_eq!(game.review.outcome, None);
     }
 
@@ -405,10 +666,10 @@ mod tests {
         let before = Position::from_fen("7k/3p4/8/4P3/8/8/8/K7 b - - 0 1").unwrap();
         let pushed = Position::from_fen("7k/8/8/3pP3/8/8/8/K7 w - - 0 1").unwrap();
         let captured = Position::from_fen("7k/8/3P4/8/8/8/8/K7 b - - 0 1").unwrap();
-        game.observe(&before, me, "1", "", &e);
-        game.observe(&pushed, me, "1", "", &e);
+        game.observe(&before, me, "1", &Report::default(), &e);
+        game.observe(&pushed, me, "1", &Report::default(), &e);
         game.lines = vec![top("e5d6")];
-        game.observe(&captured, me, "1", "", &e);
+        game.observe(&captured, me, "1", &Report::default(), &e);
         assert_eq!(game.review.total, 1);
     }
 
@@ -418,10 +679,10 @@ mod tests {
         let e = engine();
         let pos = Position::from_fen("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1").unwrap();
         let mv = top("f7g7");
-        game.observe(&pos, Color::White, "board", "", &e);
+        game.observe(&pos, Color::White, "board", &Report::default(), &e);
         let after = pos.make_move(mv.mv);
         game.lines = vec![mv];
-        game.observe(&after, Color::White, "board", "", &e);
+        game.observe(&after, Color::White, "board", &Report::default(), &e);
         assert_eq!(game.review.total, 1);
         assert_eq!(game.review.outcome, Some("win"));
     }

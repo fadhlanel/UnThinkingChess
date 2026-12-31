@@ -208,7 +208,12 @@ impl Panel {
         let review = &self.data["review"];
         let accuracy = review["accuracy"].as_i64();
         let score = accuracy.map_or("—".into(), |n| format!("{n}%"));
-        f.text([PAD, 104, 220, 24], "Move accuracy", 14., true, t.text_p, 0);
+        let mut label = review["opponent_accuracy"].as_i64()
+            .map_or("Move accuracy".into(), |n| format!("Opponent {n}%"));
+        if let Some(target) = review["target"].as_i64().filter(|_| review["outcome"].is_null()) {
+            label.push_str(&format!(" · Target {target}%"));
+        }
+        f.text([PAD, 104, 220, 24], &label, 13., true, t.text_p, 0);
         f.text([WIDTH - 102, 104, 90, 24], &score, 14., true, t.accent_hi, 2);
         f.fill([PAD, 134, BODY, 6], 3, t.track);
         f.fill([PAD, 134, (BODY * accuracy.unwrap_or_default() as i32) / 100, 6], 3, t.accent);
@@ -223,7 +228,10 @@ impl Panel {
             f.text([x, y + 25, 76, 20], name, 11., false, t.text_s, 1);
         }
         let last = review["last"].as_str().filter(|s| !s.is_empty()).unwrap_or("No rated moves yet");
-        f.text([PAD, 266, BODY, 22], last, 12., false, t.text_s, 1);
+        let detail = if review["outcome"].is_string() {
+            self.data["status"].as_str().unwrap_or(last)
+        } else { review["notice"].as_str().filter(|s| !s.is_empty()).unwrap_or(last) };
+        f.text([PAD, 266, BODY, 22], detail, 12., false, t.text_s, 1);
         f.button(Action::ResetStats, [PAD, 299, BODY, 32], "Reset Stats", false);
         f.toggle(Action::Classification, [PAD, 340, BODY, 31], "Move badges", self.settings.classification);
     }
@@ -257,7 +265,8 @@ impl Panel {
             f.text([PAD, y, BODY, 44], status, 13., false, t.text_s, 1);
             y += 52;
         } else {
-            let label = if self.data["my_turn"] == true { "BEST MOVES" } else { "OPPONENT MOVES" };
+            let label = if self.data["my_turn"] != true { "OPPONENT MOVES" }
+                else if s.adaptive { "SUGGESTIONS" } else { "BEST MOVES" };
             f.text([PAD, y, 220, 20], label, 10.5, true, t.text_m, 0);
             f.text([WIDTH - 78, y, 66, 20], "WIN %", 10.5, true, t.text_m, 2);
             y += 25;

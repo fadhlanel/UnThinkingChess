@@ -619,30 +619,65 @@
   function parseResult(text, me) {
     const t = text.toLowerCase().replace(/[\u2013\u2014\u2212]/g, "-").replace(/\s+/g, " ").trim();
     if (/\b(?:aborted|dibatalkan)\b/.test(t)) return "aborted";
-    if (/(?:½|1\/2)\s*-\s*(?:½|1\/2)|\b(?:drawn|stalemate|remis|seri)\b|^(?:game )?draw(?:$|\s+by\b|[.!])/.test(t)) return "1/2-1/2";
+    if (/(?:½|1\/2)\s*-\s*(?:½|1\/2)|\b(?:drawn|stalemate|remis|seri)\b|(?:^|[•·]\s*|game )draw(?:$|\s+by\b|\s*[•·.!])/.test(t)) return "1/2-1/2";
     if (/\b1\s*-\s*0\b|\bwhite (?:won|wins|is victorious)|\bputih menang\b/.test(t)) return "1-0";
     if (/\b0\s*-\s*1\b|\bblack (?:won|wins|is victorious)|\bhitam menang\b/.test(t)) return "0-1";
-    if (/\bwhite (?:resigned|ran out of time|time out|left the game)\b/.test(t)) return "0-1";
-    if (/\bblack (?:resigned|ran out of time|time out|left the game)\b/.test(t)) return "1-0";
-    const won = /\b(?:you (?:win|won)|anda menang|kamu menang|victory)\b/.test(t);
-    const lost = /\b(?:you (?:lose|lost)|anda kalah|kamu kalah|defeat)\b/.test(t);
+    if (/\bwhite (?:resigned|ran out of time|timed? out|lost on time|left the game)\b|\bputih (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "0-1";
+    if (/\bblack (?:resigned|ran out of time|timed? out|lost on time|left the game)\b|\bhitam (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "1-0";
+    const won = /\b(?:you (?:win|won)|(?:anda|kamu) menang|victory|(?:your )?opponent (?:ran out of time|timed out)|lawan (?:anda )?kehabisan waktu)\b/.test(t);
+    const lost = /\b(?:you (?:lose|lost|ran out of time|timed out)|(?:anda|kamu) (?:kalah|kehabisan waktu)|defeat)\b/.test(t);
     if (won !== lost) return won === (me === "w") ? "1-0" : "0-1";
     if (/\b(?:game over|game finished|permainan selesai)\b/.test(t)) return "finished";
     return "";
   }
 
-  function readResult(me) {
+  function ratingDelta(text) {
+    const m = text?.replace(/\u2212/g, "-").match(/(?:^|[\s(])([+-])\s*(\d{1,4})(?![\d.:])/);
+    if (!m) return text?.trim() === "0" ? 0 : null;
+    return Number(m[1] + m[2]);
+  }
+
+  function readResult(me, players) {
     const selector = SITE === "Lichess"
-      ? ".round__app .result-wrap, .round__app .result, .round__app .status, .analyse__moves .result"
-      : ".game-over-header-title, .game-over-header-title-component, .game-over-header-subtitle, [data-cy='game-over-modal'], .game-over-modal-content, .game-over-modal, .move-list-result, [data-cy='game-result'], .game-over-header";
-    let fallback = "";
+      ? ".round__app .result-wrap, .round__app .result, .round__app .status, .analyse__moves .result, .analyse__moves .status"
+      : ".game-over-header-title, .game-over-header-title-component, .game-over-header-subtitle, .game-over-header-subtitle-component, [data-cy='game-over-modal'], .game-over-modal-content, .game-over-modal, .move-list-result, [data-cy='game-result'], .game-over-header";
+    const parts = [];
     for (const el of document.querySelectorAll(selector)) {
       if (!el.getClientRects().length) continue;
-      const score = parseResult(el.innerText || "", me);
-      if (score && score !== "finished") return score;
-      if (score) fallback = score;
+      parts.push(el.innerText || "");
     }
-    return fallback;
+    const text = parts.join(" ").toLowerCase().replace(/\s+/g, " ").trim();
+    // A separate status line can give the reason while the header supplies
+    // the score. Prefer an explicit draw (including timeout vs. no material).
+    const scores = parts.map(t => parseResult(t, me));
+    let score = scores.includes("1/2-1/2") ? "1/2-1/2" :
+      scores.find(s => s && s !== "finished") || parseResult(text, me);
+    const zero = p => /^0+:00(?::00)?(?:[.,]0+)?$/.test(p.clock);
+    const singleZero = zero(players.you) !== zero(players.opponent);
+    const timed = /\b(?:time[ -]?out|timed out|on time|ran out of time|out of time|time (?:expired|forfeit)|kehabisan waktu|waktu (?:telah )?habis|kalah waktu|menang waktu)\b/.test(text);
+    const repeated = /\b(?:repetition|repetisi|pengulangan|perulangan)\b/.test(text);
+    let reason = "";
+    if (repeated && (!score || score === "finished" || score === "1/2-1/2") &&
+        (score || /\b(?:threefold|fivefold|three times|tiga kali)\b/.test(text)) && !/\b(?:claim|klaim)\b/.test(text)) {
+      score = "1/2-1/2";
+      reason = "repetition";
+    } else if (/\b(?:resign(?:ed|ation)?|menyerah)\b/.test(text)) {
+      reason = "resignation";
+    } else if (timed || (singleZero && (score === "1-0" || score === "0-1" || score === "finished"))) {
+      reason = "timeout";
+      if ((!score || score === "finished") && singleZero) {
+        score = zero(players.you) === (me === "w") ? "0-1" : "1-0";
+      }
+    } else if (!score && singleZero) {
+      // Zero can be transient while the server applies lag compensation.
+      reason = "zero";
+    }
+    if (score && players.you.delta == null) {
+      const changes = [...document.querySelectorAll('.game-over-modal-rating-change, .game-over-rating-change, .game-over-header-rating-change, [data-cy="game-over-rating-change"], .game-over-modal .rating-change')]
+        .filter(el => el.getClientRects().length);
+      if (changes.length === 1) players.you.delta = ratingDelta(changes[0].innerText);
+    }
+    return { gameResult: score, gameReason: reason };
   }
 
   // Scope names and ratings to the two player rows, never the chat or move list.
@@ -660,14 +695,16 @@
       const ratingText = ratingEl?.dataset.rating || root?.dataset.rating || text(ratingEl)
         || text(root).match(/\(\s*(\d{3,4})\??\s*\)/)?.[1] || "";
       const rating = Number(ratingText.match(/\b\d{3,4}\b/)?.[0]) || null;
+      const diff = find('.ratingdiff, .rating-diff, .rating-change, .user-tagline-rating-change, [data-rating-diff], [data-cy="rating-change"]');
+      const delta = ratingDelta(diff?.dataset.ratingDiff || text(diff)) ?? ratingDelta(text(ratingEl));
       const profile = nameEl?.getAttribute("href")?.match(/\/(?:member|@)\/([^/?#]+)/)?.[1];
       const name = (nameEl?.dataset.username || root?.dataset.username || profile || text(nameEl))
         .replace(/\s*\(\d{3,4}\??\)$/, "").slice(0, 48);
       const clockRoot = document.querySelector(".clock-" + side + ", .rclock-" + side +
         ', [data-cy="clock-' + side + '"], [data-clock-position="' + side + '"]') || find(".clock, .rclock");
       const clockEl = clockRoot?.querySelector(".clock-time-monospace, .clock-time, .time, [data-time]") || clockRoot;
-      const clock = text(clockEl).replace(/\s/g, "").match(/\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,2})?/)?.[0] || "";
-      return { name, rating, clock };
+      const clock = text(clockEl).replace(/\s/g, "").match(/\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?/)?.[0] || "";
+      return { name, rating, clock, delta };
     }
     return { you: row("bottom"), opponent: row("top") };
   }
@@ -712,14 +749,14 @@
       wasSyncingGame = true;
       const s = res.sync;
       s.gameId = gameId();
-      s.gameResult = readResult(s.myColor);
-      const key = `${s.site}|${s.gameId}|${s.gameResult}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
+      const key = `${s.site}|${s.gameId}|${s.fen}|${s.myColor}|${s.x}|${s.y}|${s.cell}|${s.coachBlocked}`;
       if (key !== lastKey) clearOverlay();
       overlayBoard = s.coachBlocked ? null : { rect: res.rect, flipped: s.myColor === "b" };
       if (key !== lastKey || now - lastSent > (useOverlay ? 190 : 390)) {
         lastKey = key;
         lastSent = now;
         s.players = readPlayers();
+        Object.assign(s, readResult(s.myColor, s.players));
         s.id = ++syncId;
         push(s);
       }

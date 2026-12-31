@@ -16,6 +16,14 @@ pub struct Engine { config: EngineConfig }
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Self { Self { config } }
+    pub fn candidates(&self, pos: &Position, depth: i32, ms: u64, calibrated: bool) -> Vec<Line> {
+        // The builtin search already evaluates every root move. Keep them for
+        // both the calibrated suggestion and its later independent grading.
+        if calibrated && self.config.kind == EngineKind::Builtin {
+            return crate::chess::search_multipv(pos, depth.max(7), ms.max(260), usize::MAX);
+        }
+        self.search(pos, depth, ms)
+    }
     pub fn search(&self, pos: &Position, depth: i32, ms: u64) -> Vec<Line> {
         let result = search_with_path(self.config.kind, self.config.stockfish_path.as_deref(), pos, depth, ms, 3);
         match self.config.kind {
@@ -146,9 +154,31 @@ pub fn ratings(players: &serde_json::Value) -> [Option<i32>; 2] {
 
 // Choose among plausible alternatives once per position. Never disturb mate
 // lines or the unmodified search results used for move classification.
-pub fn human_order(lines: &mut [Line], level: i32, position: u64) {
+pub fn human_order(lines: &mut [Line], level: i32, position: u64, desired: Option<f64>) {
     if lines.len() < 2 || level == 0 || lines[0].mate.is_some() { return; }
     let strength = (level.clamp(200, 2000) - 200) as f64 / 1800.;
+    let sample = (position >> 11) as f64 / (1u64 << 53) as f64;
+    if let Some(budget) = desired {
+        // Vary the error around the budget. Keep the same choice on redraw,
+        // protect forced tactics and never select a mating loss or a blunder.
+        let best = lines[0].win;
+        if best - lines[1].win >= 12. { return; }
+        let spread = budget.min(19. - budget) * (1. - strength * 0.35);
+        let aim = budget + (sample * 2. - 1.) * spread;
+        let mut chosen = 0;
+        let mut distance = aim;
+        for (i, line) in lines.iter().enumerate().skip(1) {
+            let loss = (best - line.win).max(0.);
+            let error = (loss - aim).abs();
+            if line.mate.is_none() && loss <= 19. && error < distance {
+                chosen = i;
+                distance = error;
+            }
+        }
+        lines[..=chosen].rotate_right(1);
+        for (idx, line) in lines.iter_mut().enumerate() { line.rank = idx as i32 + 1; }
+        return;
+    }
     let tolerance = 1.0 + 9.0 * (1.0 - strength);
     let weight = |line: &Line| {
         let loss = (lines[0].win - line.win).max(0.);
@@ -156,7 +186,7 @@ pub fn human_order(lines: &mut [Line], level: i32, position: u64) {
         else { (1.0 - 0.85 * strength) * (-2.0 * loss / tolerance).exp() }
     };
     let weights: Vec<f64> = lines.iter().skip(1).map(weight).collect();
-    let mut pick = ((position >> 11) as f64 / (1u64 << 53) as f64) * (1. + weights.iter().sum::<f64>());
+    let mut pick = sample * (1. + weights.iter().sum::<f64>());
     for (i, w) in weights.iter().enumerate() {
         pick -= w;
         if pick < 0. {

@@ -111,9 +111,18 @@ input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-ra
 #reviewToggle[aria-checked=true]{background:white}
 #reviewToggle[aria-checked=true]:before{background:#111;transform:translateX(16px)}
 #reviewBody{font-variant-numeric:tabular-nums}
-.metrics{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:15px 0}
-.metrics b{display:block;font-size:27px;letter-spacing:-1px;line-height:1.2}
-.metrics span,#recent{font-size:13px;color:#aaa}
+.metrics{width:100%;margin:14px 0;border-collapse:collapse;border-block:1px solid var(--edge);text-align:right;font-size:15px}
+.metrics th,#recent,#target{font-size:13px;color:#aaa;font-weight:400}
+.metrics th:first-child{text-align:left;width:40%}
+.metrics th,.metrics td{padding:4px 0}
+.metrics thead th{padding-top:10px}
+.metrics tbody tr:last-child>*{padding-bottom:11px}
+.metrics td:nth-child(2){font-weight:700}
+.metrics td:last-child{color:#ccc;width:32%}
+.metrics #accuracy,.metrics #opponentAccuracy{font-size:23px;letter-spacing:-.6px}
+#target:not(:empty){margin:-3px 0 14px}
+.metrics td.gain{color:#96dbb1}
+.metrics td.drop{color:#ff9999}
 #grades{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
 .grade{display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:7px;font-size:13px;padding:3px 0;color:#ddd}
 .grade b{font-size:15px;color:white}
@@ -125,8 +134,7 @@ input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-ra
 #recent:empty{display:none}
 main.finished #review{border:0;padding:0}
 main.finished #move{font-size:clamp(34px,4vw,48px)}
-main.finished .metrics{margin:22px 0;padding:18px 0;border-block:1px solid var(--edge)}
-main.finished .metrics b{font-size:34px}
+main:not(.finished) #eloChange{display:none}
 main.finished .grade{padding:6px 0}
 main:not(.finished) .summary{margin:16px 0;padding:16px 0}
 main:not(.finished) .eval{margin-top:12px}
@@ -243,10 +251,16 @@ main:not(.finished) .line{padding:10px 12px}
         <button id="reviewToggle" role="switch" aria-checked="true" aria-label="Show move classification" aria-controls="reviewBody"></button>
       </div>
       <div id="reviewBody">
-        <div class="metrics">
-          <div><b id="total">0</b><span>Your rated moves</span></div>
-          <div><b id="accuracy">–</b><span>Accuracy</span></div>
-        </div>
+        <table class="metrics" aria-label="Game comparison">
+          <thead><tr><th scope="col">This game</th><th scope="col">You</th><th scope="col">Opponent</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Accuracy</th><td id="accuracy">–</td><td id="opponentAccuracy">–</td></tr>
+            <tr><th scope="row">Best moves</th><td id="bestCount">–</td><td id="opponentBest">–</td></tr>
+            <tr><th scope="row">Rated moves</th><td id="total">0</td><td id="opponentTotal">–</td></tr>
+            <tr id="eloChange"><th scope="row">Elo change</th><td id="youDelta">–</td><td id="opponentDelta">–</td></tr>
+          </tbody>
+        </table>
+        <p id="target"></p>
         <div id="grades"></div>
         <p id="recent"></p>
       </div>
@@ -487,12 +501,22 @@ function renderReview(data) {
     $('#heading').textContent = 'Final result';
     $('#move').textContent = results[review.outcome] || 'Game over';
     $('#player').textContent = 'You played ' + data.my_color;
-    $('.side').classList.toggle('dark',data.my_color==='Black');
+    $('#turn .side').classList.toggle('dark',data.my_color==='Black');
     $('#status').textContent = review.reason;
     $('.bar').hidden = true;
   }
   $('#total').textContent = review.total;
   $('#accuracy').textContent = review.accuracy == null ? '–' : review.accuracy + '%';
+  $('#opponentAccuracy').textContent = review.opponent_accuracy == null ? '–' : review.opponent_accuracy + '%';
+  $('#opponentTotal').textContent = review.opponent_total ?? '–';
+  $('#bestCount').textContent = review.counts.best ?? 0;
+  $('#opponentBest').textContent = review.opponent_best ?? '–';
+  $('#target').textContent = !finished && review.target != null ? 'Human Auto target · ' + review.target + '%' : '';
+  for (const side of ['you','opponent']) {
+    const delta = review.elo_delta?.[side], cell = $('#'+side+'Delta');
+    cell.textContent = delta == null ? '–' : (delta > 0 ? '+' : '') + delta;
+    cell.className = delta > 0 ? 'gain' : delta < 0 ? 'drop' : '';
+  }
   $('#recent').textContent = review.last ? 'Your last rated move · ' + review.last :
     (finished ? 'No moves were rated in this session.' : 'Waiting for your first rated move.');
   const grades = $('#grades');
@@ -521,9 +545,9 @@ function render(data) {
   current={...data,lines};
   const side=data.fen?.split(' ')[1];
   $('#player').textContent=side ? (side==='b'?'Black':'White')+' to move':'Waiting';
-  $('.side').classList.toggle('dark',side==='b');
+  $('#turn .side').classList.toggle('dark',side==='b');
   $('#engine').textContent=data.engine||'';
-  $('#status').textContent=data.status||'';
+  $('#status').textContent=data.review?.notice||data.status||'';
   $('#meter').style.width=Math.max(0,Math.min(100,data.eval_pct??50))+'%';
   $('#empty').hidden=!!lines.length;
   $('#empty').textContent=data.fen?'No moves available':'Keep the game visible in a separate window.';
