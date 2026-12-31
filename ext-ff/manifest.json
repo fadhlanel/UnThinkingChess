@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "UnChess Reader",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Board reader and Linux move overlay for UnThinkingChess (Firefox / Zen)",
   "permissions": [
     "*://*.chess.com/*",

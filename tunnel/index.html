@@ -376,7 +376,9 @@ function renderPlayers(data) {
     const role=mine?'You':'Opponent';
     seat.querySelector('.side').classList.toggle('dark',black);
     seat.querySelector('b').textContent=info?.name || role;
-    seat.querySelector('small').textContent=info?.rating ? '('+info.rating+')' : '';
+    const delta = data.review?.outcome ? data.review.elo_delta?.[mine?'you':'opponent'] : null;
+    const change = delta == null ? '' : ' ' + (delta>0?'+':'') + delta;
+    seat.querySelector('small').textContent=(info?.rating ? '('+info.rating+')' : '') + change;
     seat.setAttribute('aria-label',role+', '+(black?'black':'white'));
     const clock=seat.querySelector('time');
     clock.textContent=info?.clock || '–:––';

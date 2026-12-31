@@ -86,6 +86,8 @@ pub struct Review {
 pub struct Report {
     score: String,
     reason: &'static str,
+    clock_inferred: bool,
+    clocks_live: bool,
     pub ratings: [Option<i32>; 2],
     delta: [Option<i32>; 2],
 }
@@ -96,11 +98,15 @@ impl Report {
             score: msg["gameResult"].as_str().unwrap_or_default().to_owned(),
             reason: match msg["gameReason"].as_str() {
                 Some("timeout") => "Time expired",
+                Some("abandoned") => "Game abandoned",
                 Some("repetition") => "Repetition",
                 Some("resignation") => "Resignation",
                 Some("zero") => "Clock at zero",
                 _ => "",
             },
+            clock_inferred: msg["clockInferred"] == true && msg["gameReason"] == "timeout",
+            clocks_live: ["you", "opponent"].iter().all(|side| msg["players"][*side]["clock"]
+                .as_str().is_some_and(|s| s.bytes().any(|b| matches!(b, b'1'..=b'9')))),
             ratings: crate::engine::ratings(&msg["players"]),
             delta: ["you", "opponent"].map(|side| msg["players"][side]["delta"]
                 .as_i64().filter(|v| (-1000..=1000).contains(v)).map(|v| v as i32)),
@@ -143,15 +149,21 @@ impl Review {
         self.target = None;
         let Some([mine, theirs]) = ratings else { return fallback };
         let base = mine.unwrap_or(fallback);
-        let gap = (theirs.unwrap_or(base) - base).clamp(-600, 600);
-        let mut level = base + gap / 4;
+        let opponent = theirs.unwrap_or(base);
+        let gap = opponent - base;
+        // Start one step above a stronger opponent. Round the lower bound
+        // up so feedback cannot pull the search below their rating.
+        let mut level = if gap > 0 { opponent + gap.min(50) } else { base + gap.max(-600) / 4 };
         if self.total.min(self.opponent_total) >= 3 {
             let opp = accuracy(self.opponent_total, self.opponent_loss);
             // Aim a third of the way from the opponent's accuracy to 100.
-            let bonus = ((base - 1200) / 400).clamp(-2, 2) - gap / 150;
+            let bonus = ((base - 1200) / 400).clamp(-2, 2) + (gap.abs() / 150).min(2);
             let target = (opp + (100 - opp + 1) / 3 + bonus).clamp(45, 97);
             self.target = Some(target);
             level += ((target - self.accuracy()) * 10).clamp(-300, 300);
+        }
+        if gap > 0 {
+            level = level.max((opponent + 49) / 50 * 50);
         }
         (level.clamp(200, 2000) + 25) / 50 * 50
     }
@@ -219,6 +231,7 @@ pub struct Game {
     history: Vec<Position>,
     repetitions: usize,
     last_score: String,
+    inferred_timeout: bool,
     initial_ratings: [Option<i32>; 2],
     pub lines: Vec<Line>,
     pub review: Review,
@@ -309,6 +322,15 @@ impl Game {
     pub fn observe(&mut self, pos: &Position, me: Color, id: &str, report: &Report, engine: &Engine) -> Change {
         let previous = self.history.last();
         let different = previous.is_none_or(|p| p.sq != pos.sq);
+        // A restored clock, new move or official result supersedes a local flag.
+        if self.inferred_timeout && !report.clock_inferred
+            && (different || report.clocks_live || !report.score.is_empty()) {
+            self.review.outcome = None;
+            self.review.reason = "";
+            self.review.delta = [None, None];
+            self.last_score.clear();
+            self.inferred_timeout = false;
+        }
         let played_move = previous.filter(|_| different && self.review.outcome.is_none())
             .and_then(|p| p.legal_moves().into_iter().find(|&mv| p.make_move(mv).sq == pos.sq));
         // Returning both knights to their home squares is a legal repetition.
@@ -377,7 +399,11 @@ impl Game {
     fn update_result(&mut self, me: Color, report: &Report, changed: bool) {
         let repeated = self.repetitions >= 3;
         let automatic = self.repetitions >= 5 || (repeated && self.id.starts_with("Chess.com/"));
-        let score = report.score.as_str();
+        let score = if report.clock_inferred && (self.review.outcome.is_some() || automatic) {
+            ""
+        } else {
+            report.score.as_str()
+        };
         let site_final = matches!(score, "1-0" | "0-1" | "1/2-1/2" | "aborted");
         let new_score = !score.is_empty() && score != self.last_score;
         if (changed && self.review.outcome.is_none()) || (new_score && (site_final || self.review.outcome.is_none())) {
@@ -388,13 +414,21 @@ impl Game {
                 result(self.position(), me, score)
             };
             if let Some((outcome, reason)) = outcome {
-                self.review.reason = reason;
+                let keep_reason = self.review.outcome == Some("finished")
+                    && matches!(self.review.reason, "Game abandoned" | "Resignation" | "Time expired")
+                    && matches!(outcome, "win" | "loss");
+                if !keep_reason { self.review.reason = reason; }
                 self.review.outcome = Some(outcome);
+                if report.clock_inferred && matches!(reason, "White won" | "Black won") {
+                    self.inferred_timeout = true;
+                    self.review.reason = "Time expired (clock)";
+                }
             }
         }
         // A result header may arrive before its subtitle or rating changes.
-        if matches!(self.review.reason, "White won" | "Black won" | "Draw reported by site") {
-            if matches!(report.reason, "Time expired" | "Resignation") {
+        if !report.clock_inferred && matches!(self.review.reason,
+            "White won" | "Black won" | "Draw reported by site" | "Result unavailable" | "Time expired") {
+            if matches!(report.reason, "Game abandoned" | "Resignation" | "Time expired") {
                 self.review.reason = report.reason;
             } else if self.review.outcome == Some("draw") && (repeated || report.reason == "Repetition") {
                 self.review.reason = "Repetition";
@@ -443,24 +477,34 @@ mod tests {
         let mut review = Review::default();
         let ratings = [Some(1200), Some(1600)];
         assert_eq!(review.configure_auto(1000,Some([None,None])),1000);
-        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1650);
         review.total = 2;
         review.opponent_total = 2;
         review.loss = 40.;
-        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1650);
         assert_eq!(review.desired_loss(), None);
         review.total = 10;
         review.opponent_total = 10;
         review.loss = 200.;
-        assert!(review.configure_auto(1000,Some(ratings)) > 1300);
+        assert!(review.configure_auto(1000,Some(ratings)) > 1650);
         assert_eq!(review.desired_loss(), Some(0.));
         review.loss = 0.;
         review.opponent_loss = 200.;
-        assert!(review.configure_auto(1000,Some(ratings)) < 1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1600);
         assert!(review.desired_loss().unwrap() > 8.);
         assert_eq!(review.configure_auto(1000,Some([Some(2300),None])),2000);
         review.clear_counts();
-        assert_eq!(review.configure_auto(1000,Some(ratings)),1300);
+        assert_eq!(review.configure_auto(1000,Some(ratings)),1650);
+        let stronger = Some([Some(1700),Some(1880)]);
+        assert_eq!(review.configure_auto(1000,stronger),1950);
+        review.total = 3;
+        review.opponent_total = 3;
+        review.opponent_loss = 45.6;
+        assert_eq!(review.configure_auto(1000,stronger),1900);
+        assert_eq!(review.target,Some(69));
+        review.loss = 60.;
+        assert_eq!(review.configure_auto(1000,stronger),2000);
+        assert_eq!(review.configure_auto(1000,Some([Some(1700), Some(2160)])),2000);
     }
 
     #[test]
@@ -491,7 +535,7 @@ mod tests {
         r.configure_auto(1200, Some([Some(1600),Some(1200)]));
         assert!(r.target.unwrap() > 67);
         r.configure_auto(1200, Some([Some(1200),Some(1600)]));
-        assert!(r.target.unwrap() < 67);
+        assert!((68..=70).contains(&r.target.unwrap()));
         assert_eq!(r.configure_auto(800,None),800);
         assert_eq!(r.target,None);
     }
@@ -538,6 +582,62 @@ mod tests {
         }
         assert_eq!(g.position().castling,0);
         assert_eq!(g.repetitions,1);
+    }
+
+    #[test]
+    fn timeout_from_clock_can_be_corrected_by_the_site() {
+        let mut g = Game::default();
+        let e = engine();
+        let p = Position::from_fen("2R5/3P2k1/5p2/5p2/8/2K2P2/8/3r4 w - - 0 1").unwrap();
+        let mut msg = json!({"gameReason":"timeout","gameResult":"0-1","clockInferred":true,
+            "players":{"you":{"clock":"0:00"},"opponent":{"clock":"0:10.0"}}});
+        let flag = Report::read(&msg);
+        g.observe(&p,Color::White,"a",&flag,&e);
+        assert_eq!(g.review.outcome,Some("loss"));
+        assert!(g.inferred_timeout);
+        let live = Report::read(&json!({"players":{"you":{"clock":"0:01"},"opponent":{"clock":"0:10.0"}}}));
+        g.observe(&p,Color::White,"a",&live,&e);
+        assert_eq!(g.review.outcome,None);
+        g.observe(&p,Color::White,"a",&flag,&e);
+        msg["clockInferred"] = json!(false);
+        g.observe(&p,Color::White,"a",&Report::read(&msg),&e);
+        assert_eq!(g.review.outcome,Some("loss"));
+        assert_eq!(g.review.reason,"Time expired");
+        assert!(!g.inferred_timeout);
+        g.observe(&p,Color::White,"a",&live,&e);
+        assert_eq!(g.review.outcome,Some("loss"));
+        g.observe(&p,Color::Black,"b",&flag,&e);
+        assert_eq!(g.review.outcome,Some("win"));
+        msg["gameResult"] = json!("1/2-1/2");
+        g.observe(&p,Color::Black,"b",&Report::read(&msg),&e);
+        g.observe(&p,Color::Black,"b",&flag,&e);
+        assert_eq!(g.review.outcome,Some("draw"));
+    }
+
+    #[test]
+    fn abandonment_preserves_the_score_and_both_signed_changes() {
+        let mut g = Game::default();
+        let e = engine();
+        let p = Position::from_fen(START).unwrap();
+        let mut msg = json!({"gameReason":"abandoned","gameResult":"finished"});
+        g.observe(&p,Color::Black,"a",&Report::read(&msg),&e);
+        assert_eq!(g.review.reason,"Game abandoned");
+        assert_eq!(g.review.outcome,Some("finished"));
+        msg = json!({"gameResult":"0-1","players":{
+            "you":{"rating":1700,"delta":12},"opponent":{"rating":1678,"delta":-8}}});
+        g.observe(&p,Color::Black,"a",&Report::read(&msg),&e);
+        g.observe(&p,Color::Black,"a",&Report::default(),&e);
+        assert_eq!(g.review.outcome,Some("win"));
+        assert_eq!(g.review.reason,"Game abandoned");
+        assert_eq!(g.review.json()["elo_delta"],json!({"you":12,"opponent":-8}));
+        assert!(g.review.summary().contains("Elo +12"));
+        msg["gameReason"] = json!("resignation");
+        g.observe(&p,Color::White,"b",&Report::read(&msg),&e);
+        assert_eq!(g.review.outcome,Some("loss"));
+        assert_eq!(g.review.reason,"Resignation");
+        g.observe(&p,Color::Black,"c",&Report::read(&json!({"gameResult":"aborted"})),&e);
+        assert_eq!(g.review.outcome,Some("aborted"));
+        assert_eq!(g.review.delta,[None,None]);
     }
 
     #[test]

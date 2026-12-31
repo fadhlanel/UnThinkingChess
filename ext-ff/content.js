@@ -22,6 +22,7 @@
   let lastDuoGrid = null;
   let lastDuoTurn = null;
   let wasSyncingGame = false;
+  let zeroClock = null;
   let lastModCss = "";
   let observedEl = null;
   let boardObs = null;
@@ -42,6 +43,7 @@
   }
 
   function forgetBoard() {
+    zeroClock = null;
     overlayBoard = null;
     lastKey = "";
     clearOverlay();
@@ -399,7 +401,7 @@
     }
     const box = toScreenBox(rect);
     return {
-      rect,
+      rect, boardRoot: root,
       sync: {
         kind: "dom_sync", site: SITE, fen: `${placement} ${turn} - - 0 1`,
         myColor, lastMove, coachBlocked: location.pathname.includes("/play/coach"), ...box,
@@ -622,8 +624,15 @@
     if (/(?:½|1\/2)\s*-\s*(?:½|1\/2)|\b(?:drawn|stalemate|remis|seri)\b|(?:^|[•·]\s*|game )draw(?:$|\s+by\b|\s*[•·.!])/.test(t)) return "1/2-1/2";
     if (/\b1\s*-\s*0\b|\bwhite (?:won|wins|is victorious)|\bputih menang\b/.test(t)) return "1-0";
     if (/\b0\s*-\s*1\b|\bblack (?:won|wins|is victorious)|\bhitam menang\b/.test(t)) return "0-1";
-    if (/\bwhite (?:resigned|ran out of time|timed? out|lost on time|left the game)\b|\bputih (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "0-1";
-    if (/\bblack (?:resigned|ran out of time|timed? out|lost on time|left the game)\b|\bhitam (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "1-0";
+    const left = t.match(/\b(white|black|you|(?:your )?opponent) (?:abandoned|left the game|resigned)\b|\b(putih|hitam|anda|kamu|lawan(?: anda)?) (?:meninggalkan permainan|menyerah)\b/);
+    if (left) {
+      const side = left[1] || left[2];
+      const white = /^(white|putih)$/.test(side) || (/^(you|anda|kamu)$/.test(side) && me === "w")
+        || (/opponent|lawan/.test(side) && me === "b");
+      return white ? "0-1" : "1-0";
+    }
+    if (/\bwhite (?:ran out of time|timed? out|lost on time)\b|\bputih (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "0-1";
+    if (/\bblack (?:ran out of time|timed? out|lost on time)\b|\bhitam (?:kehabisan waktu|kalah waktu)\b/.test(t)) return "1-0";
     const won = /\b(?:you (?:win|won)|(?:anda|kamu) menang|victory|(?:your )?opponent (?:ran out of time|timed out)|lawan (?:anda )?kehabisan waktu)\b/.test(t);
     const lost = /\b(?:you (?:lose|lost|ran out of time|timed out)|(?:anda|kamu) (?:kalah|kehabisan waktu)|defeat)\b/.test(t);
     if (won !== lost) return won === (me === "w") ? "1-0" : "0-1";
@@ -632,52 +641,115 @@
   }
 
   function ratingDelta(text) {
-    const m = text?.replace(/\u2212/g, "-").match(/(?:^|[\s(])([+-])\s*(\d{1,4})(?![\d.:])/);
+    const m = text?.replace(/[\u2212\u2013]/g, "-").match(/(?:^|[\s(]|\d{3,4})([+-])\s*(\d{1,4})(?![\d.:])/);
     if (!m) return text?.trim() === "0" ? 0 : null;
     return Number(m[1] + m[2]);
   }
 
-  function readResult(me, players) {
+  // Chess.com may render rating, signed change and trophy rank in sibling spans.
+  function ratingPair(text) {
+    const m = text.match(/(?:^|[^\w:])(\d{3,4})\??\s*\)?\s*\(?([+\u2212\u2013-])\s*(\d{1,4})(?![\d.:])/);
+    if (!m || +m[1] < 100 || +m[1] > 4000 || +m[3] > 1000) return null;
+    return { rating: +m[1], delta: m[2] === "+" ? +m[3] : -m[3] };
+  }
+
+  function moveListScore() {
+    // Only accept a score on its own line, never text from chat or analysis.
+    const selector = SITE === "Lichess" ? ".round__app .moves, .analyse__moves" :
+      "wc-simple-move-list, wc-move-list, wc-vertical-move-list, .move-list, .move-list-wrapper, .move-list-component, [data-cy='move-list'], .play-controller-moves";
+    for (const list of document.querySelectorAll(selector)) {
+      if (!list.getClientRects().length) continue;
+      const body = list.shadowRoot ? [...list.shadowRoot.children].map(n => n.innerText || "").join("\n") : list.innerText || "";
+      const match = body.trim().match(/(?:^|\n)\s*(1\s*[-–—−]\s*0|0\s*[-–—−]\s*1|(?:½|1\/2)\s*[-–—−]\s*(?:½|1\/2))\s*$/m);
+      if (match) return parseResult(match[1]);
+    }
+    return "";
+  }
+
+  function readResult(me, players, game, placement, board) {
     const selector = SITE === "Lichess"
       ? ".round__app .result-wrap, .round__app .result, .round__app .status, .analyse__moves .result, .analyse__moves .status"
-      : ".game-over-header-title, .game-over-header-title-component, .game-over-header-subtitle, .game-over-header-subtitle-component, [data-cy='game-over-modal'], .game-over-modal-content, .game-over-modal, .move-list-result, [data-cy='game-result'], .game-over-header";
+      : "[class*='game-over-header'], [data-cy='game-over-modal'], .game-over-modal, .game-over-modal-content, .game-over-modal-component, .move-list-result, [data-cy='game-result'], wc-simple-move-list [class*='result'], .move-list-wrapper [class*='result']";
     const parts = [];
     for (const el of document.querySelectorAll(selector)) {
       if (!el.getClientRects().length) continue;
       parts.push(el.innerText || "");
+    }
+    if (SITE === "Chess.com") {
+      // Result markers can survive dismissal of the game-over dialog.
+      for (const marker of board?.querySelectorAll(".effect, [data-game-result]") || []) {
+        if (!marker.getClientRects().length) continue;
+        const label = [marker.className, marker.title, marker.getAttribute("aria-label"), marker.dataset.gameResult].join(" ");
+        if (/\brepetition\b/i.test(label)) { parts.push("Draw by repetition"); continue; }
+        const cause = /\babandon(?:ed|ment)?\b/i.test(label) ? "abandoned the game" :
+          /\bresign(?:ed|ation)?\b/i.test(label) ? "resigned" :
+          /\btime[ -]?out\b/i.test(label) ? "timed out" : "";
+        if (!cause) continue;
+        const sq = label.match(/\bsquare-[1-8][1-8]\b/)?.[0];
+        const color = sq && board.querySelector(".piece.wk."+sq) ? "White" :
+          sq && board.querySelector(".piece.bk."+sq) ? "Black" : "";
+        parts.push(color ? color+" "+cause : cause);
+      }
+      for (const dialog of document.querySelectorAll('[role="dialog"], dialog[open], wc-game-over-modal')) {
+        if (!dialog.getClientRects().length) continue;
+        const body = dialog.innerText || "";
+        if (/\b(?:you (?:won|lost)|game abandoned|game over|anda (?:menang|kalah)|permainan ditinggalkan)\b/i.test(body)) parts.push(body);
+      }
     }
     const text = parts.join(" ").toLowerCase().replace(/\s+/g, " ").trim();
     // A separate status line can give the reason while the header supplies
     // the score. Prefer an explicit draw (including timeout vs. no material).
     const scores = parts.map(t => parseResult(t, me));
     let score = scores.includes("1/2-1/2") ? "1/2-1/2" :
-      scores.find(s => s && s !== "finished") || parseResult(text, me);
+      moveListScore() || scores.find(s => s && s !== "finished") || parseResult(text, me);
     const zero = p => /^0+:00(?::00)?(?:[.,]0+)?$/.test(p.clock);
     const singleZero = zero(players.you) !== zero(players.opponent);
+    const other = zero(players.you) ? players.opponent : players.you;
+    const losingColor = zero(players.you) === (me === "w") ? "w" : "b";
+    const timeoutScore = losingColor === "w" ? "0-1" : "1-0";
+    // Only infer a flag if both clocks and the board have settled. Increments
+    // and lag compensation can briefly display a zero during a live game.
+    const key = [game, placement, me, losingColor, other.clock].join("|");
+    if (!singleZero || !other.clock || score) zeroClock = null;
+    else if (zeroClock?.key !== key) zeroClock = { key, since: Date.now() };
     const timed = /\b(?:time[ -]?out|timed out|on time|ran out of time|out of time|time (?:expired|forfeit)|kehabisan waktu|waktu (?:telah )?habis|kalah waktu|menang waktu)\b/.test(text);
     const repeated = /\b(?:repetition|repetisi|pengulangan|perulangan)\b/.test(text);
-    let reason = "";
-    if (repeated && (!score || score === "finished" || score === "1/2-1/2") &&
+    let reason = "", clockInferred = false;
+    const abandoned = /\b(?:game (?:was )?abandoned|abandoned (?:the )?game|left the game|(?:white|black|you|opponent) abandoned|permainan ditinggalkan|meninggalkan permainan)\b/.test(text);
+    if (abandoned && score !== "aborted") {
+      reason = "abandoned";
+      score ||= "finished";
+    } else if (repeated && (!score || score === "finished" || score === "1/2-1/2") &&
         (score || /\b(?:threefold|fivefold|three times|tiga kali)\b/.test(text)) && !/\b(?:claim|klaim)\b/.test(text)) {
       score = "1/2-1/2";
       reason = "repetition";
-    } else if (/\b(?:resign(?:ed|ation)?|menyerah)\b/.test(text)) {
+    } else if (/\b(?:resigned|resignation|menyerah)\b/.test(text)) {
       reason = "resignation";
+      if (!score && /\b(?:resignation|resigned)\b/.test(text)) score = "finished";
     } else if (timed || (singleZero && (score === "1-0" || score === "0-1" || score === "finished"))) {
       reason = "timeout";
       if ((!score || score === "finished") && singleZero) {
-        score = zero(players.you) === (me === "w") ? "0-1" : "1-0";
+        score = timeoutScore;
       }
+    } else if (zeroClock && Date.now() - zeroClock.since >= 2000) {
+      score = timeoutScore;
+      reason = "timeout";
+      clockInferred = true;
     } else if (!score && singleZero) {
       // Zero can be transient while the server applies lag compensation.
       reason = "zero";
+    }
+    if (score && SITE === "Chess.com") {
+      const pair = text.match(/(?:^|[^\w:])\d{3,4}\s*\(?[+\u2212\u2013-]\s*\d{1,4}\)?\s*(?:rating|peringkat|elo)\b/);
+      const values = pair && ratingPair(pair[0]);
+      if (values) Object.assign(players.you, values);
     }
     if (score && players.you.delta == null) {
       const changes = [...document.querySelectorAll('.game-over-modal-rating-change, .game-over-rating-change, .game-over-header-rating-change, [data-cy="game-over-rating-change"], .game-over-modal .rating-change')]
         .filter(el => el.getClientRects().length);
       if (changes.length === 1) players.you.delta = ratingDelta(changes[0].innerText);
     }
-    return { gameResult: score, gameReason: reason };
+    return { gameResult: score, gameReason: reason, clockInferred };
   }
 
   // Scope names and ratings to the two player rows, never the chat or move list.
@@ -694,9 +766,10 @@
       const ratingEl = find('[data-cy="user-tagline-rating"], .user-tagline-rating, .user-rating, .cc-user-rating-component, .player-rating, .rating, [data-rating], rating, .user-link + strong, .user-link > strong');
       const ratingText = ratingEl?.dataset.rating || root?.dataset.rating || text(ratingEl)
         || text(root).match(/\(\s*(\d{3,4})\??\s*\)/)?.[1] || "";
-      const rating = Number(ratingText.match(/\b\d{3,4}\b/)?.[0]) || null;
+      const pair = ratingPair(text(root));
+      const rating = Number(ratingText.match(/\b\d{3,4}\b/)?.[0]) || pair?.rating || null;
       const diff = find('.ratingdiff, .rating-diff, .rating-change, .user-tagline-rating-change, [data-rating-diff], [data-cy="rating-change"]');
-      const delta = ratingDelta(diff?.dataset.ratingDiff || text(diff)) ?? ratingDelta(text(ratingEl));
+      const delta = ratingDelta(diff?.dataset.ratingDiff || text(diff)) ?? ratingDelta(text(ratingEl)) ?? pair?.delta ?? null;
       const profile = nameEl?.getAttribute("href")?.match(/\/(?:member|@)\/([^/?#]+)/)?.[1];
       const name = (nameEl?.dataset.username || root?.dataset.username || profile || text(nameEl))
         .replace(/\s*\(\d{3,4}\??\)$/, "").slice(0, 48);
@@ -756,7 +829,7 @@
         lastKey = key;
         lastSent = now;
         s.players = readPlayers();
-        Object.assign(s, readResult(s.myColor, s.players));
+        Object.assign(s, readResult(s.myColor, s.players, s.gameId, s.fen.split(" ")[0], res.boardRoot));
         s.id = ++syncId;
         push(s);
       }
