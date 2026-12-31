@@ -16,26 +16,50 @@ pub enum Control { Enabled(bool), Rank(u8), Delay(u8), Mode(Timing), AutoDelay(b
 struct TimeControl {
     base: u32,
     increment: Option<u32>, // Unknown when inferred from the opening clocks.
+    verified: bool,
 }
+
+const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR ";
 
 impl TimeControl {
     fn read(msg: &serde_json::Value) -> Option<Self> {
         let tc = &msg["timeControl"];
         let base = tc["base"].as_u64().filter(|n| (1..=86400).contains(n))?;
         let inc = tc["increment"].as_u64().filter(|&n| n <= 3600)?;
-        Some(Self { base: base as u32, increment: Some(inc as u32) })
+        Some(Self { base: base as u32, increment: Some(inc as u32), verified: false })
     }
 
-    fn estimate(fen: &str, players: &serde_json::Value) -> Option<Self> {
-        // Only use untouched or nearly untouched home ranks. Never reclassify
-        // a long game as Bullet just because the clocks are running down.
-        if home_pieces(fen) < 30 { return None; }
-        let base = ["you", "opponent"].into_iter().filter_map(|side| {
-            let clock = seconds(&players[side]["clock"])?;
-            [15, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1500, 1800, 2700, 3600]
-                .into_iter().find(|&n| (clock - n as f32).abs() <= 3.)
-        }).max()?;
-        Some(Self { base, increment: None })
+    fn opening_clock(players: &serde_json::Value) -> Option<Self> {
+        let [ours, theirs] = ["you", "opponent"].map(|side| seconds(&players[side]["clock"]).filter(|&s| s > 0.));
+        let (clock, verified) = match (ours, theirs) {
+            // The site can replace the two clocks in separate frames.
+            (Some(a), Some(b)) if (a - b).abs() <= 5. => (a.max(b), true),
+            (Some(a), None) | (None, Some(a)) => (a, false),
+            _ => return None,
+        };
+        let base = [15, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1500, 1800, 2700, 3600]
+            .into_iter().find(|&n| (clock - n as f32).abs() <= 3.)?;
+        Some(Self { base, increment: None, verified })
+    }
+
+    fn detect(msg: &serde_json::Value, previous: Option<Self>, start: bool) -> Option<Self> {
+        let reported = Self::read(msg);
+        let verified = previous.filter(|tc| tc.verified);
+        // The same board can preview several formats before the first move.
+        // After play starts, a countdown must never change a confirmed base.
+        let opening = start || (verified.is_none() && home_pieces(msg["fen"].as_str().unwrap_or_default()) >= 30);
+        let clocks = if opening { Self::opening_clock(&msg["players"]) } else { None };
+        let current = match clocks {
+            Some(tc) if tc.verified || verified.is_none() => Some(tc),
+            _ => verified,
+        };
+        let Some(mut current) = current else {
+            return reported.or(previous);
+        };
+        // Clocks establish seconds, but only a matching label tells us the increment.
+        let matches = |tc: &Self| tc.base == current.base;
+        current.increment = reported.filter(matches).or(previous.filter(matches)).and_then(|tc| tc.increment);
+        Some(current)
     }
 
     // Approximate time budget for 40 moves. Delays are in tenths of a second.
@@ -140,7 +164,7 @@ fn pace(fen: &str, players: &serde_json::Value, sample: u8) -> f32 {
 struct Reader {
     config: AutoPlay,
     tab: String,
-    game: String,
+    game: Option<String>, // None in the picker; some live boards have an empty ID.
     at_start: bool,
     seen: Option<std::time::Instant>,
     position: String,
@@ -148,7 +172,7 @@ struct Reader {
 }
 static READER: std::sync::Mutex<Reader> = std::sync::Mutex::new(Reader {
     config: AutoPlay { enabled:false, rank:1, delay:10, auto_delay:true, time_control:None, mode:Timing::Adaptive, available:false },
-    tab:String::new(), game:String::new(), at_start:false, seen:None,
+    tab:String::new(), game:None, at_start:false, seen:None,
     position:String::new(), pace:1.,
 });
 
@@ -195,23 +219,34 @@ pub fn reader(msg: &serde_json::Value, allowed: bool) -> Option<serde_json::Valu
     let mut r = READER.lock().unwrap();
     r.expire();
     let fen = msg["fen"].as_str().unwrap_or_default();
-    if r.tab != tab && (r.config.enabled || msg["kind"] != "dom_sync") { return None; }
-    if msg["kind"] == "dom_sync" {
+    let preview = if msg["kind"] == "dom_diag" || msg["timePreview"] == true { TimeControl::read(msg) } else { None };
+    let sync = msg["kind"] == "dom_sync" && preview.is_none();
+    if r.tab != tab {
+        if r.config.enabled { return None; }
+        if !sync && (r.config.available || preview.is_none()) { return None; }
+    }
+    if preview.is_some() {
+        r.config.time_control = preview;
+        r.game = None;
+        tab.clone_into(&mut r.tab);
+    } else if sync {
         let game = msg["gameId"].as_str().unwrap_or_default();
-        let start = fen.starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w ");
-        if r.tab != tab || r.game != game || (game.is_empty() && start && !r.at_start) {
+        let start = fen.starts_with(START) && !msg["lastMove"].is_string();
+        if r.tab != tab || r.game.as_deref() != Some(game) || (game.is_empty() && start && !r.at_start) {
             r.config.enabled = false;
-            r.config.time_control = None;
+            // Carry the picker's increment only into this tab's next opening.
+            if r.tab != tab || r.game.is_some() || home_pieces(fen) < 30 {
+                r.config.time_control = None;
+            }
             r.position.clear();
             tab.clone_into(&mut r.tab);
-            game.clone_into(&mut r.game);
+            r.game = Some(game.to_owned());
         }
         r.at_start = start;
-        r.config.time_control = TimeControl::read(msg).or(r.config.time_control)
-            .or_else(|| TimeControl::estimate(fen, &msg["players"]));
+        r.config.time_control = TimeControl::detect(msg, r.config.time_control, start);
     }
     r.seen = Some(std::time::Instant::now());
-    r.config.available = allowed && msg["kind"] == "dom_sync" && msg["coachBlocked"] != true
+    r.config.available = allowed && sync && msg["coachBlocked"] != true
         && msg["gameResult"].as_str().unwrap_or_default().is_empty();
     if !r.config.available || msg["stopPlay"] == true { r.config.enabled = false; }
     let ap = r.config;
@@ -426,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn opening_clocks_correct_a_stale_format_and_keep_only_matching_increments() {
+        use serde_json::json;
+        let mut board = json!({"fen":format!("{START}w - - 0 1"),"timeControl":{"base":600,"increment":5}});
+        let mut tc = TimeControl::detect(&board, None, true);
+        assert_eq!(tc.unwrap().preset(), ("Rapid", 23));
+        for (ours, theirs, expected) in [
+            ("10:00", "10:00", ("Rapid", 23)),
+            ("1:00", "10:00", ("Rapid", 23)), // One DOM clock still belongs to the previous game.
+            ("0:59.4", "1:00", ("Bullet", 5)),
+            ("", "", ("Bullet", 5)),
+            ("3:00", "2:59", ("Blitz", 10)),
+        ] {
+            board["players"] = json!({"you":{"clock":ours},"opponent":{"clock":theirs}});
+            tc = TimeControl::detect(&board, tc, true);
+            assert_eq!(tc.unwrap().preset(), expected);
+        }
+        board["timeControl"] = json!({"base":180,"increment":2});
+        tc = TimeControl::detect(&board, tc, true);
+        assert_eq!(tc.unwrap().preset(), ("Blitz", 12));
+        board["fen"] = json!("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b - - 0 1");
+        board["timeControl"] = json!({"base":600,"increment":5});
+        board["players"] = json!({"you":{"clock":"0:59"},"opponent":{"clock":"1:00"}});
+        assert_eq!(TimeControl::detect(&board, tc, false).unwrap().preset(), ("Blitz", 12));
+        assert_eq!(TimeControl::detect(&board, None, false).unwrap().preset(), ("Bullet", 5));
+    }
+
+    #[test]
     fn local_board_requires_key_and_scopes_playback_to_one_tab() {
         let url = select(1, || r#"{"status":"test"}"#.into()).unwrap().unwrap();
         let host = url.strip_prefix("http://").unwrap().trim_end_matches('/');
@@ -477,14 +539,33 @@ mod tests {
         use serde_json::json;
         assert!(control(Control::Mode(Timing::HumanLike)));
         assert!(control(Control::Delay(14)));
+        let mut lobby = json!({"playTab":"a","kind":"dom_diag","timeControl":{"base":600,"increment":0}});
+        reader(&lobby,false);
+        assert_eq!(autoplay().base_delay(), 20);
+        lobby["timeControl"]["base"] = json!(60);
+        reader(&lobby,false);
+        assert_eq!(autoplay().base_delay(), 5);
+        assert!(!control(Control::Enabled(true)));
+        lobby["kind"] = json!("dom_sync");
+        lobby["timePreview"] = json!(true);
+        lobby["timeControl"] = json!({"base":180,"increment":2});
+        reader(&lobby,true);
+        assert!(!autoplay().available);
+        let new_game = json!({"playTab":"a","kind":"dom_sync","gameId":"blitz","fen":format!("{START}w - - 0 1"),
+            "players":{"you":{"clock":"2:59.9"},"opponent":{"clock":"3:00"}}});
+        reader(&new_game,true);
+        assert_eq!(autoplay().base_delay(), 12);
+        assert!(autoplay().available);
+        turn["gameId"] = json!("late");
         reader(&turn,true);
         assert_eq!(autoplay().base_delay(), 14); // Late join without metadata.
         turn["gameId"] = json!("rapid");
-        turn["fen"] = json!("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1");
+        turn["fen"] = json!(format!("{START}w - - 0 1"));
         turn["players"] = json!({"you":{"clock":"9:59"},"opponent":{"clock":"10:00"}});
         reader(&turn,true);
         assert_eq!(autoplay_json()["base_delay"], 20);
         assert!(autoplay().time_label().contains("estimated"));
+        turn["fen"] = json!("r1bq1rk1/ppp2ppp/2np1n2/4p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1");
         turn["players"] = json!({"you":{"clock":"1:00"},"opponent":{"clock":"0:58"}});
         reader(&turn,true);
         assert_eq!(autoplay().base_delay(), 20);
@@ -497,7 +578,7 @@ mod tests {
         assert!(control(Control::AutoDelay(true)));
         assert!(control(Control::Enabled(true)));
         turn["gameId"] = json!("bullet");
-        turn["timeControl"] = json!(null);
+        turn["fen"] = json!(format!("{START}w - - 0 1"));
         reader(&turn,true);
         assert!(!autoplay().enabled);
         assert_eq!(autoplay().base_delay(), 5);

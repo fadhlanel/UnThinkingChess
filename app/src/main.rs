@@ -145,6 +145,7 @@ struct App {
     fab_hwnd: HWND,
     state: UiState,
     rendered_rev: u64,
+    rendered_play: Option<display::AutoPlay>,
     scale: f64,
     browser_fg: bool,
     tab_active: bool,
@@ -217,6 +218,7 @@ fn app() -> &'static Mutex<App> {
             fab_hwnd: null_mut(),
             state: UiState::default(),
             rendered_rev: u64::MAX,
+            rendered_play: None,
             scale: 1.0,
             browser_fg: false,
             tab_active: false,
@@ -305,6 +307,7 @@ fn render_all(force: bool) {
         if !force && st.rendered_rev == st.state.rev { return; }
         apply_affinity(&mut st);
         st.rendered_rev = st.state.rev;
+        st.rendered_play = (st.state.active_tab == 3).then(display::autoplay);
         let now = unsafe { GetTickCount64() };
         let last_ping = LAST_PING_MS.load(Ordering::Relaxed);
         let ping_fresh = last_ping != 0 && now.saturating_sub(last_ping) <= 3200;
@@ -1578,6 +1581,8 @@ unsafe extern "system" fn arrows_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
                 let fresh_ping = last_ping != 0 && now.saturating_sub(last_ping) <= 3200;
                 let (own, prev_fg, prev_tab) = {
                     let st = app().lock().unwrap();
+                    // Timing can change without a move, even while the engine is busy.
+                    need_render |= st.state.active_tab == 3 && st.rendered_play != Some(display::autoplay());
                     ([st.arrows_hwnd, st.panel_hwnd, st.fab_hwnd], st.browser_fg, st.tab_active)
                 };
                 let fg = CAPTURE_VISIBLE.load(Ordering::Relaxed) || is_browser_foreground(&own);
