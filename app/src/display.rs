@@ -6,26 +6,79 @@ use tiny_http::{Header, Method, Response, Server};
 static SESSION: AtomicUsize = AtomicUsize::new(0);
 pub const LABELS: [&str; 3] = ["Overlay", "Web Local", "Web LAN"];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
+pub enum Timing { Fixed, Adaptive, HumanLike }
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
-pub enum Control { Enabled(bool), Rank(u8), Delay(u8), Adaptive(bool) }
+pub enum Control { Enabled(bool), Rank(u8), Delay(u8), Mode(Timing) }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct AutoPlay {
     pub enabled: bool,
     pub rank: u8,
     pub delay: u8, // tenths of a second
-    pub adaptive: bool,
+    pub mode: Timing,
     pub available: bool,
+}
+
+impl AutoPlay {
+    pub fn buttons(self) -> [(Control, &'static str, bool); 7] {
+        use Control::*;
+        use Timing::*;
+        [
+            (Enabled(!self.enabled), if self.enabled { "Auto-Play   ON" } else { "Auto-Play   OFF" }, self.enabled),
+            (Rank(1), "Best", self.rank == 1),
+            (Rank(2), "2nd", self.rank == 2),
+            (Rank(3), "3rd", self.rank == 3),
+            (Mode(Fixed), "Fixed", self.mode == Fixed),
+            (Mode(Adaptive), "Adaptive", self.mode == Adaptive),
+            (Mode(HumanLike), "Human Like", self.mode == HumanLike),
+        ]
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self.mode {
+            Timing::Fixed => "Use the same delay on every turn.",
+            Timing::Adaptive => "Shorten the delay as your clock runs low.",
+            Timing::HumanLike => "Slower early or ahead on time, faster when behind.",
+        }
+    }
+}
+
+fn seconds(clock: &serde_json::Value) -> Option<f32> {
+    let text = clock.as_str()?;
+    if !text.contains(':') { return None; }
+    let n = text.replace(',', ".").split(':').try_fold(0.0, |sum, part|
+        Some(sum * 60.0 + part.parse::<f32>().ok()?))?;
+    (n.is_finite() && n >= 0.).then_some(n)
+}
+
+fn pace(fen: &str, players: &serde_json::Value, sample: u8) -> f32 {
+    // Reader FENs always use move number 1. Estimate development from the home ranks.
+    let home = fen.split_whitespace().next().unwrap_or_default().split('/')
+        .enumerate().filter(|(i, _)| matches!(i, 0 | 1 | 6 | 7))
+        .flat_map(|(_, rank)| rank.bytes()).filter(u8::is_ascii_alphabetic).count();
+    let opening = if home >= 26 { 1.4 } else { 1.0 };
+    let lead = match (seconds(&players["you"]["clock"]), seconds(&players["opponent"]["clock"])) {
+        (Some(ours), Some(theirs)) => ((ours - theirs) / (ours.max(theirs) * 0.25).max(10.)).clamp(-1., 1.),
+        _ => 0.,
+    };
+    let roll = sample as f32 / 255.;
+    let variation = if roll < 0.2 { 0.3 + roll } else if roll > 0.8 { 1.6 + (roll - 0.8) * 3. } else { 0.6 + roll };
+    opening * variation * (1. + lead * 0.55)
 }
 
 struct Reader {
     config: AutoPlay,
     tab: String,
     seen: Option<std::time::Instant>,
+    position: String,
+    pace: f32,
 }
 static READER: std::sync::Mutex<Reader> = std::sync::Mutex::new(Reader {
-    config: AutoPlay { enabled:false, rank:1, delay:10, adaptive:true, available:false },
+    config: AutoPlay { enabled:false, rank:1, delay:10, mode:Timing::Adaptive, available:false },
     tab:String::new(), seen:None,
+    position:String::new(), pace:1.,
 });
 
 impl Reader {
@@ -50,14 +103,14 @@ pub fn control(action: Control) -> bool {
         Control::Enabled(on) if !on || r.config.available => r.config.enabled = on,
         Control::Rank(n @ 1..=3) => r.config.rank = n,
         Control::Delay(n @ 1..=30) => r.config.delay = n,
-        Control::Adaptive(on) => r.config.adaptive = on,
+        Control::Mode(mode) => r.config.mode = mode,
         _ => return false,
     }
     true
 }
 
 // Bind playback to the same visible Reader tab until it stops or disconnects.
-pub fn reader(msg: &serde_json::Value, allowed: bool) -> Option<AutoPlay> {
+pub fn reader(msg: &serde_json::Value, allowed: bool) -> Option<serde_json::Value> {
     let tab = msg["playTab"].as_str().filter(|s| !s.is_empty() && s.len() <= 64)?;
     let mut r = READER.lock().unwrap();
     r.expire();
@@ -69,7 +122,24 @@ pub fn reader(msg: &serde_json::Value, allowed: bool) -> Option<AutoPlay> {
     r.config.available = allowed && msg["kind"] == "dom_sync" && msg["coachBlocked"] != true
         && msg["gameResult"].as_str().unwrap_or_default().is_empty();
     if !r.config.available || msg["stopPlay"] == true { r.config.enabled = false; }
-    Some(r.config)
+    let ap = r.config;
+    let fen = msg["fen"].as_str().unwrap_or_default();
+    let mut delay = ap.delay;
+    if ap.enabled && ap.mode == Timing::HumanLike && fen.split_whitespace().nth(1) == msg["myColor"].as_str() {
+        // Sample once per turn. Reader polls every 50 ms and must see a stable target.
+        if r.position != fen {
+            let mut sample = [128];
+            let _ = getrandom::getrandom(&mut sample);
+            r.pace = pace(fen, &msg["players"], sample[0]);
+            fen.clone_into(&mut r.position);
+        }
+        delay = (delay as f32 * r.pace).round().clamp(1., 30.) as u8;
+    } else {
+        r.position.clear();
+    }
+    // Reader 2.4.0 applies the live low-clock cap for both variable modes.
+    Some(serde_json::json!({"enabled":ap.enabled, "rank":ap.rank, "delay":delay,
+        "adaptive":ap.mode != Timing::Fixed}))
 }
 
 pub fn players(msg: &serde_json::Value) -> serde_json::Value {
@@ -230,6 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn human_timing_accounts_for_development_and_both_clocks() {
+        use serde_json::json;
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
+        let middle = "r1bq1rk1/ppp2ppp/2np1n2/4p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1";
+        let clocks = |ours, theirs| json!({"you":{"clock":ours},"opponent":{"clock":theirs}});
+        let even = clocks("1:00", "1:00");
+        let normal = pace(middle, &even, 128);
+        assert!(pace(start, &even, 128) > normal);
+        assert!(pace(middle, &clocks("1:00","0:40"), 128) > normal);
+        assert!(pace(middle, &clocks("0:40","1:00"), 128) < normal);
+        assert_eq!(pace(middle, &clocks("1:00",""), 128), normal);
+        assert!(pace(middle, &even, 10) < normal && pace(middle, &even, 240) > normal);
+        assert_eq!(seconds(&json!("0:04,5")), Some(4.5));
+        assert_eq!(seconds(&json!("1:02:03")), Some(3723.));
+    }
+
+    #[test]
     fn local_board_requires_key_and_scopes_playback_to_one_tab() {
         let url = select(1, || r#"{"status":"test"}"#.into()).unwrap().unwrap();
         let host = url.strip_prefix("http://").unwrap().trim_end_matches('/');
@@ -256,7 +343,21 @@ mod tests {
         reader(&board,true);
         let header = format!("{key}\r\nX-Board-Control: {{\"Enabled\":true}}");
         assert!(request("POST", "autoplay", &header).starts_with("HTTP/1.1 200"));
-        assert!(reader(&board,true).unwrap().enabled);
+        assert_eq!(reader(&board,true).unwrap()["enabled"], true);
+        let mut turn = serde_json::json!({"playTab":"a","kind":"dom_sync","myColor":"w",
+            "fen":"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1","players":{"you":{"clock":"1:00"},"opponent":{"clock":"0:30"}}});
+        let timing = format!("{key}\r\nX-Board-Control: {{\"Mode\":\"HumanLike\"}}");
+        assert!(request("POST", "autoplay", &timing).starts_with("HTTP/1.1 200"));
+        assert_eq!(autoplay().mode, Timing::HumanLike);
+        let first = reader(&turn,true).unwrap();
+        turn["players"]["you"]["clock"] = serde_json::json!("0:29");
+        assert_eq!(reader(&turn,true).unwrap(), first);
+        assert_eq!(first["adaptive"], true);
+        assert!((1..=30).contains(&first["delay"].as_u64().unwrap()));
+        assert!(control(Control::Mode(Timing::Fixed)));
+        assert_eq!(reader(&turn,true).unwrap()["adaptive"], false);
+        assert!(control(Control::Mode(Timing::Adaptive)));
+        assert_eq!(reader(&turn,true).unwrap()["delay"], 10);
         assert!(reader(&serde_json::json!({"playTab":"b","kind":"dom_sync"}),true).is_none());
         assert!(!control(Control::Delay(31)));
         assert!(!control(Control::Rank(0)));

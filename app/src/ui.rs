@@ -100,7 +100,7 @@ pub struct UiState {
     pub book_cat: Category,
     pub book_idx: usize,
     pub picker_open: bool,
-    pub active_tab: u8, // 0=Home, 1=Chess, 2=Cheats, 3=Mods, 4=Settings
+    pub active_tab: u8, // 0=Home, 1=Chess, 2=Cheats, 3=Auto-Play, 4=Mods, 5=Settings
     pub mod_filter: ModFilter,
     pub mod_cfg_idx: Option<usize>, // Some(idx) opens Minecraft Mod Menu-style config screen
     pub mods: Vec<ModItem>,
@@ -215,11 +215,7 @@ pub enum Hit {
     None,
     Kill,
     Close,
-    TabHome,
-    TabChess,
-    TabCheats,
-    TabMods,
-    TabSettings,
+    Tab(u8),
     HeroToggle,
     DiscordRpcToggle,
     CheckUpdate,
@@ -283,7 +279,7 @@ pub enum Hit {
 pub struct HitBoxes {
     pub kill: RectF,
     pub close: RectF,
-    pub tabs: [RectF; 5],
+    pub tabs: [RectF; 6],
     pub hero: RectF,
     pub discord_rpc: RectF,
     pub check_update: RectF,
@@ -301,7 +297,7 @@ pub struct HitBoxes {
     pub depth: RectF,
     pub fen: RectF,
     pub levels: [RectF; 11],
-    pub play: [RectF; 6],
+    pub play: [RectF; 8],
     pub adaptive: RectF,
     pub picker: RectF,
     pub pk_auto: RectF,
@@ -354,7 +350,8 @@ pub fn panel_height_css(s: &UiState) -> f32 {
     if s.active_tab == 1 {
         return h + 198.0;
     }
-    if s.active_tab == 3 {
+    if s.active_tab == 3 { return h + 272.; }
+    if s.active_tab == 4 {
         if s.mod_cfg_idx.is_some() {
             return h + 240.0;
         }
@@ -362,7 +359,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         let body_h = if count == 0 { 44.0 } else { count as f32 * 48.0 };
         return h + 38.0 + body_h + 46.0;
     }
-    if s.active_tab == 4 {
+    if s.active_tab == 5 {
         return h + 460.0;
     }
     if s.picker_open {
@@ -379,7 +376,7 @@ pub fn panel_height_css(s: &UiState) -> f32 {
         }
         h += 10.0;
     }
-    h += 223.0;
+    h += 161.0;
     if !s.note.is_empty() { h += 22.0; }
     h
 }
@@ -391,14 +388,8 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let ibtn = 24.0 * sc;
     let close = RectF { x: fw - ibtn - 7.0 * sc, y: (head_h - ibtn) / 2.0, width: ibtn, height: ibtn };
     let kill = RectF { x: close.x - ibtn - 3.0 * sc, y: (head_h - ibtn) / 2.0, width: ibtn, height: ibtn };
-    let tw = fw / 5.0;
-    let tabs = [
-        RectF { x: 0.0, y: head_h, width: tw, height: tabs_h },
-        RectF { x: tw, y: head_h, width: tw, height: tabs_h },
-        RectF { x: tw * 2.0, y: head_h, width: tw, height: tabs_h },
-        RectF { x: tw * 3.0, y: head_h, width: tw, height: tabs_h },
-        RectF { x: tw * 4.0, y: head_h, width: tw, height: tabs_h },
-    ];
+    let tw = fw / 6.0;
+    let tabs = std::array::from_fn(|i| RectF { x: tw * i as f32, y: head_h, width: tw, height: tabs_h });
     let body_top = head_h + tabs_h;
     let hero = RectF { x: pad, y: body_top + 12.0 * sc, width: fw - pad * 2.0, height: 38.0 * sc };
     let discord_rpc = RectF { x: pad, y: body_top + 118.0 * sc, width: fw - pad * 2.0, height: 28.0 * sc };
@@ -416,7 +407,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
     let top_y = body_top + 7.0 * sc;
     let bot_y = top_y + btn_h + 6.0 * sc;
 
-    let foot_h = (if !s.note.is_empty() { 243.0 } else { 221.0 }) * sc;
+    let foot_h = (if !s.note.is_empty() { 181.0 } else { 159.0 }) * sc;
     let foot_y = fh - foot_h;
     let pill_y = foot_y + 8.0 * sc;
     let pill_h = 22.0 * sc;
@@ -521,8 +512,9 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         depth: RectF { x: pad + pw * 2.95 + p_gap * 3.0, y: pill_y, width: pw * 1.05, height: pill_h },
         fen: RectF { x: pad + pw * 4.00 + p_gap * 4.0, y: pill_y, width: pw, height: pill_h },
         levels,
-        play: [(0.,31.,108.),(114.,31.,56.),(175.,31.,56.),(236.,31.,56.),(0.,59.,108.),(119.,59.,113.)]
-            .map(|(x,y,w)| RectF { x:pad+x*sc, y:levels[10].y + y*sc, width:w*sc, height:23.*sc }),
+        play: [(0.,12.,294.), (0.,73.,94.), (100.,73.,94.), (200.,73.,94.),
+               (0.,133.,94.), (100.,133.,94.), (200.,133.,94.), (6.,196.,282.)]
+            .map(|(x,y,w)| RectF { x:pad+x*sc, y:body_top+y*sc, width:w*sc, height:28.*sc }),
         adaptive: RectF { x: pad, y: pill_y2, width: 108.0 * sc, height: 20.0 * sc },
         picker: RectF { x: fw - pad - 179.0 * sc, y: pill_y2, width: 179.0 * sc, height: 20.0 * sc },
         pk_auto, pk_gambit, pk_defense, pk_strategy, pk_items,
@@ -1171,27 +1163,32 @@ pub unsafe fn render_panel(
             if hover == Hit::Close { fill_rr(g, th.btn_hov, b.close.x, b.close.y, b.close.width, b.close.height, 5.0 * sc); }
             draw_icon_close(g, b.close.x + b.close.width / 2.0, b.close.y + b.close.height / 2.0, 4.4 * sc, if hover == Hit::Close { th.text_w } else { th.text_m }, 1.6 * sc);
 
-            // Clean icon-only tab bar (5 tabs: Home, Chess, Cheats, Mods, Settings)
-            let tab_defs = [
-                (0u8, Hit::TabHome), (1u8, Hit::TabChess), (2u8, Hit::TabCheats),
-                (3u8, Hit::TabMods), (4u8, Hit::TabSettings),
-            ];
-            for (i, (idx, h)) in tab_defs.iter().enumerate() {
-                let rc = b.tabs[i];
-                let active = s.active_tab == *idx;
+            for (i, rc) in b.tabs.iter().enumerate() {
+                let h = Hit::Tab(i as u8);
+                let active = s.active_tab == i as u8;
                 if active {
                     fill_rr(g, th.on_bg, rc.x + 8.0 * sc, rc.y + 5.0 * sc, rc.width - 16.0 * sc, rc.height - 10.0 * sc, 6.0 * sc);
-                } else if hover == *h {
+                } else if hover == h {
                     fill_rr(g, th.btn, rc.x + 8.0 * sc, rc.y + 5.0 * sc, rc.width - 16.0 * sc, rc.height - 10.0 * sc, 6.0 * sc);
                 }
-                let col = if active { th.accent_hi } else if hover == *h { th.text_p } else { th.text_m };
+                let col = if active { th.accent_hi } else if hover == h { th.text_p } else { th.text_m };
                 let icx = rc.x + rc.width / 2.0;
                 let icy = rc.y + rc.height / 2.0;
-                match *idx {
+                match i {
                     0 => draw_icon_home(g, icx, icy, 6.4 * sc, col, 1.55 * sc),
                     1 => draw_icon_chess(g, icx, icy, 6.6 * sc, col),
                     2 => draw_icon_bolt(g, icx, icy, 6.6 * sc, col),
-                    3 => draw_icon_mods(g, icx, icy, 6.4 * sc, col, 1.55 * sc),
+                    3 => {
+                        let x = icx - 5.*sc;
+                        let r = 7.*sc;
+                        line(g, col, 1.7*sc, x, icy-r, x, icy+r);
+                        line(g, col, 1.7*sc, x, icy-r, icx+r, icy);
+                        line(g, col, 1.7*sc, x, icy+r, icx+r, icy);
+                        if crate::display::autoplay().enabled {
+                            fill_circle(g, th.accent_hi, icx+10.*sc, icy-9.*sc, 5.*sc, 5.*sc);
+                        }
+                    }
+                    4 => draw_icon_mods(g, icx, icy, 6.4 * sc, col, 1.55 * sc),
                     _ => draw_icon_gear(g, icx, icy, 6.4 * sc, col, 1.5 * sc),
                 }
                 if active {
@@ -1315,6 +1312,29 @@ pub unsafe fn render_panel(
                 stroke_rr(g, th.border, 1.0, b.reset_stats.x, b.reset_stats.y, b.reset_stats.width, b.reset_stats.height, 6.0 * sc);
                 text(g, "Reset Stats", 10.2 * sc * tx_scale, true, th.text_p, b.reset_stats.x, b.reset_stats.y, b.reset_stats.width, b.reset_stats.height, 1);
             } else if s.active_tab == 3 {
+                let ap = crate::display::autoplay();
+                for (rc, (action, label, on)) in b.play.iter().zip(ap.buttons()) {
+                    let bg = if on { th.on_bg } else if hover == Hit::Play(action) { th.btn_hov } else { th.btn };
+                    fill_rr(g, bg, rc.x, rc.y, rc.width, rc.height, 5.*sc);
+                    stroke_rr(g, if on { th.accent } else { th.border }, 1., rc.x, rc.y, rc.width, rc.height, 5.*sc);
+                    text(g, label, 11.*sc, true, if on { th.accent_hi } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
+                }
+                let width = fw - 2.*pad;
+                for (label,y) in [("Candidate move",49.),("Timing",109.),("Base delay",173.)] {
+                    text(g,label,10.*sc,true,th.text_s,pad,body_top+y*sc,width,21.*sc,0);
+                }
+                text(g,&format!("{:.1} s",ap.delay as f32/10.),11.*sc,true,th.text_p,pad,body_top+173.*sc,width,21.*sc,2);
+                let track = b.play[7];
+                let mid = track.y + track.height/2.;
+                let knob = track.x + track.width * (ap.delay as f32 - 1.) / 29.;
+                line(g, th.border, 4.*sc, track.x, mid, track.x+track.width, mid);
+                line(g, th.accent, 4.*sc, track.x, mid, knob, mid);
+                fill_circle(g, th.accent_hi, knob-6.*sc, mid-6.*sc, 12.*sc, 12.*sc);
+                text(g,ap.hint(),10.*sc,false,th.text_s,pad,body_top+225.*sc,width,18.*sc,0);
+                let status = if !ap.available { "Open a game and resume analysis" }
+                    else if ap.enabled { "Running · Press Esc on the board to stop" } else { "Ready" };
+                text(g,status,10.*sc,true,th.text_m,pad,body_top+244.*sc,width,18.*sc,0);
+            } else if s.active_tab == 4 {
                 if let Some(cfg_idx) = s.mod_cfg_idx {
                     if let Some(m) = s.mods.get(cfg_idx) {
                         // Minecraft Mod Menu-style Config Screen
@@ -1402,7 +1422,7 @@ pub unsafe fn render_panel(
                     stroke_rr(g, if hover == Hit::ModAdd { C_ON_G_BD } else { C_BORDER }, 1.0, b.mod_add.x, b.mod_add.y, b.mod_add.width, b.mod_add.height, 7.0 * sc);
                     draw_icon_plus(g, b.mod_add.x + b.mod_add.width / 2.0, b.mod_add.y + b.mod_add.height / 2.0, 5.5 * sc, C_ACCENT_HI, 1.8 * sc);
                 }
-            } else if s.active_tab == 4 {
+            } else if s.active_tab == 5 {
                 // Settings tab: 2x3 visual theme swatch picker (+ custom loader), Text Size, UI Size, Tabs Only, Reset
                 text(g, "Themes", 9.6 * sc * tx_scale, true, th.text_m, pad + 2.0 * sc, body_top + 7.0 * sc, 120.0 * sc, 20.0 * sc, 0);
                 fill_rr(g, if hover == Hit::SetThemeCustom { th.on_bg } else { th.btn }, b.set_custom.x, b.set_custom.y, b.set_custom.width, b.set_custom.height, 4.0 * sc);
@@ -1618,23 +1638,8 @@ pub unsafe fn render_panel(
                     text(g, &label, 10.5 * sc * tx_scale, true, if active { ink } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 let d_lbl = format!("D:{}", s.depth);
-                use crate::display::{autoplay, Control::*};
-                let ap = autoplay();
-                let [toggle, first, second, third, timing, slider] = b.play;
-                let start = if ap.enabled { "Auto-Play · ON" } else { "Auto-Play · OFF" };
-                let mid = slider.y + slider.height/2.;
-                let knob = slider.x + slider.width * (ap.delay as f32 - 1.) / 29.;
-                line(g, th.border, 3.*sc, slider.x, mid, slider.x+slider.width, mid);
-                line(g, th.accent, 3.*sc, slider.x, mid, knob, mid);
-                fill_rr(g, th.accent_hi, knob-5.*sc, mid-5.*sc, 10.*sc, 10.*sc, 5.*sc);
-                text(g, &format!("{:.1} s", ap.delay as f32/10.), 10.*sc, true, th.text_p, slider.x+slider.width+8.*sc, slider.y, 50.*sc, slider.height, 1);
                 let p_lbl = format!("{} \u{25BE}", openings::label(s.book_cat, s.book_idx));
                 for (on, lbl, rc, h) in [
-                    (ap.enabled, start, toggle, Hit::Play(Enabled(!ap.enabled))),
-                    (ap.rank==1, "Best", first, Hit::Play(Rank(1))),
-                    (ap.rank==2, "2nd", second, Hit::Play(Rank(2))),
-                    (ap.rank==3, "3rd", third, Hit::Play(Rank(3))),
-                    (ap.adaptive, "Adaptive Delay", timing, Hit::Play(Adaptive(!ap.adaptive))),
                     (s.adaptive, auto.as_str(), b.adaptive, Hit::Adaptive),
                     (s.best_only, "Best", b.best, Hit::BestOnly),
                     (s.show_pv, "PV", b.pv, Hit::Pv),
@@ -1648,7 +1653,7 @@ pub unsafe fn render_panel(
                     text(g, lbl, 9.2 * sc, true, if on { th.accent_hi } else { th.text_s }, rc.x, rc.y, rc.width, rc.height, 1);
                 }
                 if !s.note.is_empty() {
-                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, timing.y + timing.height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
+                    text(g, &s.note, 9.2 * sc, false, th.text_m, pad, b.levels[10].y + b.levels[10].height + 4.0 * sc, fw - pad * 2.0, 16.0 * sc, 0);
                 }
             }
         }
@@ -1699,14 +1704,17 @@ mod arrow_tests {
     use super::*;
 
     #[test]
-    fn auto_play_fits_below_engine_controls() {
+    fn auto_play_fits_its_own_tab() {
         let mut s = UiState::default();
-        s.active_tab = 2;
+        s.active_tab = 3;
         for scale in [0.8,1.,1.3] {
             let h = panel_height_css(&s)*scale;
             let b = compute_hits(&s,PANEL_W*scale,scale,h);
-            for r in b.play {
-                assert!(r.y >= b.levels[10].y + b.levels[10].height);
+            for (i,r) in b.play.iter().enumerate() {
+                assert!(r.y >= (HEAD_H+TABS_H)*scale);
+                for prev in &b.play[..i] {
+                    assert!(prev.x + prev.width <= r.x || prev.y + prev.height <= r.y);
+                }
                 assert!(r.x + r.width <= PANEL_W*scale && r.y + r.height <= h);
             }
         }
@@ -1728,7 +1736,7 @@ mod arrow_tests {
     #[test]
     fn arrow_controls_do_not_overlap_the_other_settings() {
         let mut state = UiState::default();
-        state.active_tab = 4;
+        state.active_tab = 5;
         for scale in [0.8, 1., 1.3, 2.] {
             let b = compute_hits(&state, PANEL_W * scale, scale, panel_height_css(&state) * scale);
             let mut right = 0.;

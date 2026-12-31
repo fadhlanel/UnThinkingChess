@@ -105,10 +105,19 @@ dialog p,#pair p{color:#bbb;margin:10px 0;font-size:14px}
 #pair{margin:12vh auto}
 input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-radius:8px;letter-spacing:6px;font-size:24px;text-align:center}
 #review{margin-top:22px;border-top:1px solid var(--edge);padding-top:18px}
-#autoplay{margin-top:20px;border-top:1px solid var(--edge);padding-top:16px}
-#autoplay .row+.row{margin-top:12px;font-size:14px}
-#autoplay input{flex:1;min-width:60px;accent-color:var(--paper)}
-#autoplay output{min-width:44px;text-align:right}
+#panelTabs{display:flex;border-bottom:1px solid var(--edge);margin-bottom:20px;gap:22px}
+#panelTabs button{border-radius:0;color:var(--muted);padding:5px 0 12px;border-bottom:2px solid transparent;font-weight:700}
+#panelTabs [aria-selected=true]{border-color:white;color:white}
+#autoTab.running:after{content:'';width:7px;height:7px;border-radius:50%;background:#95deae}
+#autoplay .row{margin-bottom:12px}
+#autoplay .segment{margin:10px 0 21px}
+#autoplay .segment button{flex:1;justify-content:center;font-size:14px;white-space:nowrap;padding:8px 3px}
+#autoplay h3{margin:0}
+#autoplay .setting{padding:20px 0 0;border-top:1px solid var(--edge)}
+#autoplay input{width:100%;margin:0;accent-color:var(--paper)}
+#autoplay output{font-weight:700;font-variant-numeric:tabular-nums}
+#timingHelp,#playNotice{color:var(--muted);font-size:14px;line-height:1.55}
+#playNotice:empty{display:none}
 #autoplay [role=switch]:disabled{opacity:.45}
 #autoplay small{display:block;margin-top:8px}
 #autoplay h2,#review h2{font-size:17px;letter-spacing:-.45px}
@@ -241,6 +250,11 @@ main:not(.finished) .line{padding:10px 12px}
     </div>
   </section>
   <aside>
+    <div id="panelTabs" role="tablist" aria-label="Board panel" hidden>
+      <button role="tab" id="analysisTab" aria-controls="analysisPanel" aria-selected="true">Analysis</button>
+      <button role="tab" id="autoTab" aria-controls="autoplay" aria-selected="false" tabindex="-1">Auto-Play</button>
+    </div>
+    <div role="tabpanel" id="analysisPanel" aria-labelledby="analysisTab">
     <div class="row"><span id="turn"><i class="side"></i><span id="player">Waiting</span></span><span id="engine"></span></div>
     <div class="summary">
       <h2 class="kicker" id="heading">Best move</h2>
@@ -250,15 +264,6 @@ main:not(.finished) .line{padding:10px 12px}
     </div>
     <section id="candidates"><h2 class="kicker">Candidate moves</h2>
     <ol id="lines"></ol><p id="empty">Waiting for a position</p>
-    </section>
-    <section id="autoplay" hidden>
-      <div class="row"><h2>Auto-Play</h2><button role="switch" aria-checked="false" aria-label="Auto-Play" id="playToggle"></button></div>
-      <div class="row"><span>Move</span><div class="group segment" role="group" aria-label="Candidate rank">
-        <button data-rank="1">Best</button><button data-rank="2">2nd</button><button data-rank="3">3rd</button>
-      </div></div>
-      <div class="row"><label for="delay">Delay</label><input type="range" id="delay" min="1" max="30" step="1"><output for="delay" id="seconds"></output></div>
-      <div class="row"><span>Adaptive Delay</span><button role="switch" aria-checked="false" aria-label="Adaptive Delay" id="adaptiveDelay"></button></div>
-      <small id="playNotice" role="status"></small>
     </section>
     <section id="review" aria-labelledby="reviewTitle" hidden>
       <div class="row">
@@ -278,6 +283,26 @@ main:not(.finished) .line{padding:10px 12px}
         <p id="target"></p>
         <div id="grades"></div>
         <p id="recent"></p>
+      </div>
+    </section>
+    </div>
+    <section id="autoplay" role="tabpanel" aria-labelledby="autoTab" hidden>
+      <div class="row"><h2>Auto-Play</h2><button role="switch" aria-checked="false" aria-label="Auto-Play" id="playToggle"></button></div>
+      <small id="playNotice" role="status"></small>
+      <div class="setting">
+        <h3 class="kicker" id="rankTitle">Candidate move</h3>
+        <div class="group segment" role="group" aria-labelledby="rankTitle">
+          <button data-rank="1">Best</button><button data-rank="2">2nd</button><button data-rank="3">3rd</button>
+        </div>
+        <h3 class="kicker" id="timingTitle">Timing</h3>
+        <div class="group segment" role="group" aria-labelledby="timingTitle">
+          <button data-mode="Fixed">Fixed</button><button data-mode="Adaptive">Adaptive</button><button data-mode="HumanLike">Human Like</button>
+        </div>
+      </div>
+      <div class="setting">
+        <div class="row"><label for="delay">Base delay</label><output for="delay" id="seconds"></output></div>
+        <input type="range" id="delay" min="1" max="30" step="1" aria-describedby="timingHelp">
+        <p id="timingHelp"></p>
       </div>
     </section>
     <p id="scope"></p>
@@ -553,12 +578,38 @@ $('#reviewToggle').onclick=()=>{
   renderReview(current);
   drawBoard();
 };
+const tabs = [...document.querySelectorAll('#panelTabs [role=tab]')];
+function selectPanel(active) {
+  for (const tab of tabs) {
+    const selected = tab === active;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
+}
+tabs.forEach((tab,i)=>{
+  tab.onclick=()=>selectPanel(tab);
+  tab.onkeydown=e=>{
+    if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+    e.preventDefault();
+    const next = tabs[e.key==='Home'?0:e.key==='End'?1:1-i];
+    selectPanel(next);
+    next.focus();
+  };
+});
+const timingHelp = {
+  Fixed:'Use the same delay on every turn.',
+  Adaptive:'Shorten the delay as your clock runs low.',
+  HumanLike:'Take more time in the opening or with a clock lead. Mix quick replies with longer pauses and speed up when behind.'
+};
 function renderPlay(ap) {
-  $('#autoplay').hidden = !ap;
-  if (!ap) return;
+  $('#panelTabs').hidden = !ap;
+  if (!ap) return selectPanel($('#analysisTab'));
+  $('#autoTab').classList.toggle('running',ap.enabled);
   $('#playToggle').disabled = !ap.available && !ap.enabled;
   $('#playToggle').setAttribute('aria-checked', String(ap.enabled));
-  $('#adaptiveDelay').setAttribute('aria-checked', String(ap.adaptive));
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===ap.mode)));
+  $('#timingHelp').textContent=timingHelp[ap.mode];
   document.querySelectorAll('[data-rank]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.rank)===ap.rank));
   if (!$('#delay').matches(':active')) {
     $('#delay').value=ap.delay;
@@ -577,9 +628,13 @@ async function changePlay(command) {
   }
 }
 $('#playToggle').onclick=()=>changePlay({Enabled:!current.autoplay.enabled});
-$('#adaptiveDelay').onclick=()=>changePlay({Adaptive:!current.autoplay.adaptive});
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>changePlay({Mode:b.dataset.mode}));
 document.querySelectorAll('[data-rank]').forEach(b=>b.onclick=()=>changePlay({Rank:Number(b.dataset.rank)}));
-$('#delay').oninput=()=>$('#seconds').value=($('#delay').value/10).toFixed(1)+' s';
+$('#delay').oninput=()=>{
+  const text=($('#delay').value/10).toFixed(1)+' s';
+  $('#delay').setAttribute('aria-valuetext',text);
+  $('#seconds').value=text;
+};
 $('#delay').onchange=()=>changePlay({Delay:Number($('#delay').value)});
 function render(data) {
   renderPlay(data.review?.outcome ? null : data.autoplay);

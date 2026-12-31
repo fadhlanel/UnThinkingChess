@@ -953,11 +953,9 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
     let (fx, fy) = (x as f32, y as f32);
     if ui::in_rect(&b.kill, fx, fy) { return Hit::Kill; }
     if ui::in_rect(&b.close, fx, fy) { return Hit::Close; }
-    if ui::in_rect(&b.tabs[0], fx, fy) { return Hit::TabHome; }
-    if ui::in_rect(&b.tabs[1], fx, fy) { return Hit::TabChess; }
-    if ui::in_rect(&b.tabs[2], fx, fy) { return Hit::TabCheats; }
-    if ui::in_rect(&b.tabs[3], fx, fy) { return Hit::TabMods; }
-    if ui::in_rect(&b.tabs[4], fx, fy) { return Hit::TabSettings; }
+    for (i, rect) in b.tabs.iter().enumerate() {
+        if ui::in_rect(rect, fx, fy) { return Hit::Tab(i as u8); }
+    }
     if s_snap.active_tab == 0 {
         if ui::in_rect(&b.hero, fx, fy) { return Hit::HeroToggle; }
         if ui::in_rect(&b.discord_rpc, fx, fy) { return Hit::DiscordRpcToggle; }
@@ -967,7 +965,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
     } else if s_snap.active_tab == 1 {
         if ui::in_rect(&b.move_class, fx, fy) { return Hit::MoveClassToggle; }
         if ui::in_rect(&b.reset_stats, fx, fy) { return Hit::ResetStats; }
-    } else if s_snap.active_tab == 4 {
+    } else if s_snap.active_tab == 5 {
         for i in 0..6 {
             if ui::in_rect(&b.set_themes[i], fx, fy) { return Hit::SetTheme(i); }
         }
@@ -989,7 +987,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         }
         if ui::in_rect(&b.reset_colors, fx, fy) { return Hit::ResetArrowColors; }
         if ui::in_rect(&b.set_reset, fx, fy) { return Hit::SetReset; }
-    } else if s_snap.active_tab == 3 {
+    } else if s_snap.active_tab == 4 {
         if s_snap.mod_cfg_idx.is_some() {
             if ui::in_rect(&b.cfg_back, fx, fy) { return Hit::CfgBack; }
             if ui::in_rect(&b.cfg_primary, fx, fy) { return Hit::CfgPrimary; }
@@ -1011,6 +1009,14 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
                 if ui::in_rect(dr, fx, fy) { return Hit::ModDelete(*idx); }
             }
         }
+    } else if s_snap.active_tab == 3 {
+        for (rect, (action, _, _)) in b.play.iter().zip(display::autoplay().buttons()) {
+            if ui::in_rect(rect, fx, fy) { return Hit::Play(action); }
+        }
+        let track = b.play[7];
+        if ui::in_rect(&track, fx, fy) {
+            return Hit::Play(display::Control::Delay(1 + ((fx-track.x)*29./track.width).round() as u8));
+        }
     } else if s_snap.picker_open {
         if ui::in_rect(&b.pk_gambit, fx, fy) { return Hit::PkGambit; }
         if ui::in_rect(&b.pk_defense, fx, fy) { return Hit::PkDefense; }
@@ -1022,15 +1028,6 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
         if ui::in_rect(&b.arrows, fx, fy) { return Hit::ArrowsToggle; }
         if ui::in_rect(&b.shot, fx, fy) { return Hit::HideShot; }
         if ui::in_rect(&b.rec, fx, fy) { return Hit::HideRec; }
-        let ap = display::autoplay();
-        use display::Control::*;
-        for (rect, action) in b.play.iter().zip([Enabled(!ap.enabled), Rank(1), Rank(2), Rank(3), Adaptive(!ap.adaptive)]) {
-            if ui::in_rect(rect, fx, fy) { return Hit::Play(action); }
-        }
-        let track = b.play[5];
-        if ui::in_rect(&track, fx, fy) {
-            return Hit::Play(Delay(1 + ((fx-track.x)*29./track.width).round() as u8));
-        }
         if ui::in_rect(&b.best, fx, fy) { return Hit::BestOnly; }
         if ui::in_rect(&b.pv, fx, fy) { return Hit::Pv; }
         if ui::in_rect(&b.eval, fx, fy) { return Hit::EvalBar; }
@@ -1211,11 +1208,11 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                 let mut st = app().lock().unwrap();
                 match t {
                     Hit::Close => { st.state.visible = false; st.state.bind_pending = usize::MAX; }
-                    Hit::TabHome => { st.state.active_tab = 0; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
-                    Hit::TabChess => { st.state.active_tab = 1; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
-                    Hit::TabCheats => { st.state.active_tab = 2; st.state.mod_cfg_idx = None; st.state.bind_pending = usize::MAX; }
-                    Hit::TabMods => { st.state.active_tab = 3; st.state.bind_pending = usize::MAX; }
-                    Hit::TabSettings => { st.state.active_tab = 4; st.state.mod_cfg_idx = None; }
+                    Hit::Tab(index) => {
+                        st.state.active_tab = index;
+                        if index != 4 { st.state.mod_cfg_idx = None; }
+                        if index != 5 { st.state.bind_pending = usize::MAX; }
+                    }
                     Hit::SetTheme(i) => {
                         st.state.custom_theme_path.clear();
                         st.state.theme_idx = i % theme::THEMES.len();
@@ -1287,7 +1284,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPAR
                     Hit::HideShot => st.state.hide_shot = !st.state.hide_shot,
                     Hit::HideRec => st.state.hide_rec = !st.state.hide_rec,
                     Hit::Play(action) => {
-                        if !display::control(action) { st.state.note = "Open a game with Reader 2.4.0 and resume analysis".into(); }
+                        display::control(action);
                     }
                     Hit::BestOnly => st.state.best_only = !st.state.best_only,
                     Hit::Pv => st.state.show_pv = !st.state.show_pv,

@@ -41,7 +41,7 @@ struct Panel {
     note: String,
 }
 
-const TABS: [&str; 5] = ["Home", "Review", "Analysis", "Display", "Settings"];
+const TABS: [&str; 6] = ["Home", "Review", "Analysis", "Auto-Play", "Display", "Settings"];
 const ANALYSIS: usize = 2;
 
 impl Panel {
@@ -51,10 +51,11 @@ impl Panel {
             1 => 384,
             ANALYSIS => {
                 let rows = self.rows().len() as i32;
-                420 + if self.settings.eval { 14 } else { 0 }
+                348 + if self.settings.eval { 14 } else { 0 }
                     + if rows == 0 { 52 } else { 25 + rows * self.row_height() }
             }
-            3 => 300,
+            3 => 386,
+            4 => 300,
             _ => 358,
         };
         h + if self.note.is_empty() { 0 } else { 29 }
@@ -115,16 +116,17 @@ impl Panel {
             }
         }
         for (i, label) in TABS.iter().enumerate() {
-            let x = i as i32 * 69;
-            let cx = x + 35;
+            let x = i as i32 * WIDTH / TABS.len() as i32;
+            let w = (i as i32 + 1) * WIDTH / TABS.len() as i32 - x;
+            let cx = x + w / 2;
             let active = self.tab == i;
             let a = Action::Tab(i);
-            f.hits.push((a, [x, 46, 69, 47]));
+            f.hits.push((a, [x, 46, w, 47]));
             if active || hover == Some(a) {
-                f.fill([x + 4, 50, 62, 39], 6, if active { t.on_bg } else { t.btn });
+                f.fill([x + 2, 50, w - 4, 39], 6, if active { t.on_bg } else { t.btn });
             }
             if active {
-                f.fill([x + 13, 91, 44, 3], 1, t.accent);
+                f.fill([x + 10, 91, w - 20, 3], 1, t.accent);
             }
             let c = if active { t.accent_hi } else { t.text_m };
             match i {
@@ -137,6 +139,10 @@ impl Panel {
                 }
                 2 => f.icon(cx, 62, &[(2, -8), (-6, 1), (0, 1), (-2, 8), (6, -2), (0, -2)], c, true),
                 3 => {
+                    f.icon(cx, 62, &[(-5, -7), (7, 0), (-5, 7), (-5, -7)], c, false);
+                    if display::autoplay().enabled { f.fill([cx + 10, 54, 5, 5], 2, t.accent_hi); }
+                }
+                4 => {
                     f.card([cx - 8, 55, 16, 11], t.head, c);
                     f.fill([cx - 1, 66, 2, 2], 0, c);
                     f.fill([cx - 5, 68, 10, 1], 0, c);
@@ -149,13 +155,14 @@ impl Panel {
                     }
                 }
             }
-            f.text([x, 70, 69, 17], label, 10.5, true, c, 1);
+            f.text([x, 70, w, 17], label, 10., true, c, 1);
         }
         match self.tab {
             0 => self.home(&mut f),
             1 => self.review(&mut f),
             ANALYSIS => self.analysis(&mut f),
-            3 => self.display(&mut f),
+            3 => self.autoplay(&mut f),
+            4 => self.display(&mut f),
             _ => self.settings(&mut f),
         }
         if !self.note.is_empty() {
@@ -323,22 +330,35 @@ impl Panel {
             );
             f.text(rect, &name, 12., true, if active { t.bg } else { t.text_p }, 1);
         }
-        use display::Control::*;
+    }
+
+    fn autoplay(&self, f: &mut Frame) {
+        let t = f.th;
         let ap = display::autoplay();
-        f.toggle(Action::Play(Enabled(!ap.enabled)), [PAD,y+168,143,26], "Auto-Play", ap.enabled);
-        for (i,label) in ["Best","2nd","3rd"].iter().enumerate() {
-            let rank = i as u8 + 1;
-            f.button(Action::Play(Rank(rank)), [162+i as i32*59,y+168,54,26], label, ap.rank==rank);
+        for (i, (action, label, on)) in ap.buttons().into_iter().enumerate() {
+            let rect = if i == 0 {
+                [PAD, 105, BODY, 32]
+            } else {
+                let n = i as i32 - 1;
+                [PAD + n % 3 * 109, 168 + n / 3 * 63, 104, 29]
+            };
+            f.button(Action::Play(action), rect, label, on);
         }
-        f.toggle(Action::Play(Adaptive(!ap.adaptive)), [PAD,y+201,143,26], "Adaptive Delay", ap.adaptive);
-        let x = 166 + (ap.delay as i32-1)*4;
-        f.fill([166,y+212,116,4],2,t.border);
-        f.fill([166,y+212,x-166,4],2,t.accent);
-        f.fill([x-5,y+209,10,10],5,t.accent_hi);
+        for (label, y) in [("Candidate move", 141), ("Timing", 204), ("Base delay", 268)] {
+            f.text([PAD, y, BODY, 24], label, 12., true, t.text_s, 0);
+        }
+        f.text([PAD, 268, BODY, 24], &format!("{:.1} s", ap.delay as f32 / 10.), 13., true, t.text_p, 2);
+        let x = 28 + (ap.delay as i32 - 1) * 10;
+        f.fill([28, 304, 290, 4], 2, t.border);
+        f.fill([28, 304, x - 28, 4], 2, t.accent);
+        f.fill([x - 6, 300, 12, 12], 6, t.accent_hi);
         for n in 1..=30 {
-            f.hits.push((Action::Play(Delay(n)), [164+(n as i32-1)*4,y+201,4,26]));
+            f.hits.push((Action::Play(display::Control::Delay(n)), [23 + (n as i32 - 1) * 10, 293, 10, 26]));
         }
-        f.text([288,y+201,46,26], &format!("{:.1} s",ap.delay as f32/10.),12.,true,t.text_p,1);
+        f.text([PAD, 324, BODY, 24], ap.hint(), 12., false, t.text_s, 0);
+        let status = if !ap.available { "Open a game and resume analysis" }
+            else if ap.enabled { "Running · Press Esc on the board to stop" } else { "Ready" };
+        f.text([PAD, 350, BODY, 22], status, 11.5, true, t.text_m, 0);
     }
 
     fn display(&self, f: &mut Frame) {
@@ -418,7 +438,7 @@ impl Panel {
         match action {
             Action::Tab(tab) => self.tab = tab,
             Action::Play(action) => {
-                if !display::control(action) { self.note = "Open a game with Reader 2.4.0 and resume analysis".into(); }
+                display::control(action);
             }
             Action::Pause => self.paused = !self.paused,
             Action::Arrows => s.arrows = !s.arrows,
