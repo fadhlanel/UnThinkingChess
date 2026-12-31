@@ -347,13 +347,21 @@ impl Panel {
         for (label, y) in [("Candidate move", 141), ("Timing", 204), ("Base delay", 268)] {
             f.text([PAD, y, BODY, 24], label, 12., true, t.text_s, 0);
         }
-        f.text([PAD, 268, BODY, 24], &format!("{:.1} s", ap.delay as f32 / 10.), 13., true, t.text_p, 2);
-        let x = 28 + (ap.delay as i32 - 1) * 10;
-        f.fill([28, 304, 290, 4], 2, t.border);
-        f.fill([28, 304, x - 28, 4], 2, t.accent);
-        f.fill([x - 6, 300, 12, 12], 6, t.accent_hi);
-        for n in 1..=30 {
-            f.hits.push((Action::Play(display::Control::Delay(n)), [23 + (n as i32 - 1) * 10, 293, 10, 26]));
+        if ap.mode == display::Timing::HumanLike {
+            f.button(Action::Play(display::Control::AutoDelay(!ap.auto_delay)), [PAD + 109, 265, 104, 26],
+                if ap.auto_delay { "Auto   ON" } else { "Auto   OFF" }, ap.auto_delay);
+        }
+        f.text([PAD, 268, BODY, 24], &format!("{:.1} s", ap.base_delay() as f32 / 10.), 13., true, t.text_p, 2);
+        if ap.automatic() {
+            f.text([PAD, 293, BODY, 26], &ap.time_label(), 12., true, t.accent_hi, 0);
+        } else {
+            let x = 28 + (ap.delay as i32 - 1) * 10;
+            f.fill([28, 304, 290, 4], 2, t.border);
+            f.fill([28, 304, x - 28, 4], 2, t.accent);
+            f.fill([x - 6, 300, 12, 12], 6, t.accent_hi);
+            for n in 1..=30 {
+                f.hits.push((Action::Play(display::Control::Delay(n)), [23 + (n as i32 - 1) * 10, 293, 10, 26]));
+            }
         }
         f.text([PAD, 324, BODY, 24], ap.hint(), 12., false, t.text_s, 0);
         let status = if !ap.available { "Open a game and resume analysis" }

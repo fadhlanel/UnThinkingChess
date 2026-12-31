@@ -94,14 +94,14 @@ fn tunnel_state() -> String {
     let st = app().lock().unwrap();
     if st.state.review.outcome.is_none() && (!TAB_VISIBLE.load(Ordering::Relaxed) || unsafe { GetTickCount64() }.saturating_sub(LAST_DOM_MS.load(Ordering::Relaxed)) > TAB_STALE_MS) {
         return serde_json::json!({"status":"Keep the game visible in a separate window",
-            "autoplay":display::autoplay()}).to_string();
+            "autoplay":display::autoplay_json()}).to_string();
     }
     let s = &st.state;
     let lines = s.rows.iter().map(|r| serde_json::json!({
         "uci": r.uci, "mv": r.mv, "eval": r.eval, "pv": r.pv
     })).collect::<Vec<_>>();
     serde_json::json!({
-        "autoplay":display::autoplay(), "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
+        "autoplay":display::autoplay_json(), "review":s.review.json(), "arrow_colors":s.arrow_colors, "fen":s.fen, "best_move":s.rows.first().map(|r| &r.uci),
         "eval":s.head_eval, "eval_pct":s.eval_white_pct, "players":s.players,
         "engine":if s.adaptive { format!("Human Auto {}",s.effective_elo) } else { engine::label(s.human_elo) },
         "status":s.status, "tab_active":st.tab_active, "my_color":s.my_color, "lines":lines
@@ -1010,11 +1010,15 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Hit {
             }
         }
     } else if s_snap.active_tab == 3 {
-        for (rect, (action, _, _)) in b.play.iter().zip(display::autoplay().buttons()) {
+        let ap = display::autoplay();
+        for (rect, (action, _, _)) in b.play.iter().zip(ap.buttons()) {
             if ui::in_rect(rect, fx, fy) { return Hit::Play(action); }
         }
-        let track = b.play[7];
-        if ui::in_rect(&track, fx, fy) {
+        if ap.mode == display::Timing::HumanLike && ui::in_rect(&b.play[7], fx, fy) {
+            return Hit::Play(display::Control::AutoDelay(!ap.auto_delay));
+        }
+        let track = b.play[8];
+        if !ap.automatic() && ui::in_rect(&track, fx, fy) {
             return Hit::Play(display::Control::Delay(1 + ((fx-track.x)*29./track.width).round() as u8));
         }
     } else if s_snap.picker_open {

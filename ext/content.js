@@ -767,6 +767,27 @@
     return path.match(/\/(?:game|analysis\/game)\/(?:live|daily)\/(\d+)/)?.[1] || "";
   }
 
+  // Only read the current game's metadata, never chat, move text or a new-game picker.
+  function readTimeControl() {
+    const selectors = SITE === "Lichess"
+      ? ".game__meta__infos .header, .game__meta__infos .setup, .round__app [data-time-control]"
+      : '.game-time-control, .game-details-time-control, .game-info-component [class*="time-control"], [data-cy="game-time-control"], [data-cy="time-control"], [data-time-control]';
+    for (const el of document.querySelectorAll(selectors)) {
+      if (!el.getClientRects().length || el.closest("form, dialog, [role=dialog], [role=menu], [role=listbox], .new-game, .chat")) continue;
+      const raw = el.dataset.timeControl?.trim() || "";
+      // PGN TimeControl stores seconds, while the visible format uses minutes.
+      const pgn = raw.match(/^(\d{1,5})(?:\+(\d{1,4}))?$/);
+      for (const label of [el.innerText, el.title, el.getAttribute("aria-label"), raw]) {
+        if (!label) continue;
+        if (label === raw && pgn && +pgn[1] >= 30) return {base:+pgn[1], increment:+(pgn[2] || 0)};
+        const text = label.replace(/¼/g, "0.25").replace(/½/g, "0.5").replace(",", ".");
+        const match = text.match(/(?:^|[^\d.:])(\d{1,3}(?:\.\d+)?)\s*(?:(?:m(?:in(?:ute)?s?)?|menit)?\s*[+|]\s*(\d{1,3})(?:s(?:ec(?:ond)?s?)?|detik)?\b|(?:m(?:in(?:ute)?s?)?|menit)\b)/i);
+        if (match && +match[1] > 0) return {base:Math.round(+match[1] * 60), increment:+(match[2] || 0)};
+      }
+    }
+    return null;
+  }
+
   function parseResult(text, me) {
     const t = text.toLowerCase().replace(/[\u2013\u2014\u2212]/g, "-").replace(/\s+/g, " ").trim();
     if (/\b(?:aborted|dibatalkan)\b/.test(t)) return "aborted";
@@ -988,6 +1009,7 @@
         lastKey = key;
         lastSent = now;
         s.players = readPlayers();
+        if (playTab) s.timeControl = readTimeControl();
         Object.assign(s, readResult(s.myColor, s.players, s.gameId, s.fen.split(" ")[0], res.boardRoot));
         s.id = ++syncId;
         if (auto) preparePlay(s);

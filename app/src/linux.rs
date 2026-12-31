@@ -156,7 +156,7 @@ impl Session {
         let level = data["level"].as_i64().map_or(self.settings.level, |v| v as i32);
         data["engine"] =
             json!(if self.settings.adaptive { format!("Human Auto {level}") } else { engine::label(level) });
-        data["autoplay"] = json!(display::autoplay());
+        data["autoplay"] = display::autoplay_json();
         data["arrow_colors"] = json!(self.settings.colors);
         data
     }

@@ -109,6 +109,9 @@ input{background:#0c0c0c;padding:12px;width:100%;border:1px solid #777;border-ra
 #panelTabs button{border-radius:0;color:var(--muted);padding:5px 0 12px;border-bottom:2px solid transparent;font-weight:700}
 #panelTabs [aria-selected=true]{border-color:white;color:white}
 #autoTab.running:after{content:'';width:7px;height:7px;border-radius:50%;background:#95deae}
+#modeName{font-size:12px;color:var(--muted);font-weight:500}
+#timeControl{font-size:14px;color:var(--muted);margin:0 0 12px}
+#autoDelayRow label{cursor:pointer}
 #autoplay .row{margin-bottom:12px}
 #autoplay .segment{margin:10px 0 21px}
 #autoplay .segment button{flex:1;justify-content:center;font-size:14px;white-space:nowrap;padding:8px 3px}
@@ -250,9 +253,9 @@ main:not(.finished) .line{padding:10px 12px}
     </div>
   </section>
   <aside>
-    <div id="panelTabs" role="tablist" aria-label="Board panel" hidden>
+    <div id="panelTabs" role="tablist" aria-label="Board panel">
       <button role="tab" id="analysisTab" aria-controls="analysisPanel" aria-selected="true">Analysis</button>
-      <button role="tab" id="autoTab" aria-controls="autoplay" aria-selected="false" tabindex="-1">Auto-Play</button>
+      <button role="tab" id="autoTab" aria-controls="autoplay" aria-selected="false" tabindex="-1">Auto-Play <span id="modeName" aria-hidden="true"></span></button>
     </div>
     <div role="tabpanel" id="analysisPanel" aria-labelledby="analysisTab">
     <div class="row"><span id="turn"><i class="side"></i><span id="player">Waiting</span></span><span id="engine"></span></div>
@@ -300,7 +303,12 @@ main:not(.finished) .line{padding:10px 12px}
         </div>
       </div>
       <div class="setting">
+        <div class="row" id="autoDelayRow" hidden>
+          <label for="autoDelay">Auto by time control</label>
+          <button role="switch" aria-checked="false" id="autoDelay"></button>
+        </div>
         <div class="row"><label for="delay">Base delay</label><output for="delay" id="seconds"></output></div>
+        <p id="timeControl" hidden></p>
         <input type="range" id="delay" min="1" max="30" step="1" aria-describedby="timingHelp">
         <p id="timingHelp"></p>
       </div>
@@ -602,20 +610,33 @@ const timingHelp = {
   Adaptive:'Shorten the delay as your clock runs low.',
   HumanLike:'Take more time in the opening or with a clock lead. Mix quick replies with longer pauses and speed up when behind.'
 };
-function renderPlay(ap) {
-  $('#panelTabs').hidden = !ap;
-  if (!ap) return selectPanel($('#analysisTab'));
+function renderPlay(ap, finished) {
+  document.querySelectorAll('#autoplay button, #delay').forEach(b=>b.disabled=!ap);
+  if (!ap) {
+    $('#autoTab').classList.remove('running');
+    $('#playToggle').setAttribute('aria-checked','false');
+    $('#playNotice').textContent='Waiting for the desktop app…';
+    return;
+  }
   $('#autoTab').classList.toggle('running',ap.enabled);
-  $('#playToggle').disabled = !ap.available && !ap.enabled;
+  $('#playToggle').disabled = (finished || !ap.available) && !ap.enabled;
   $('#playToggle').setAttribute('aria-checked', String(ap.enabled));
   document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===ap.mode)));
+  $('#modeName').textContent=ap.mode==='HumanLike'?'Human Like':ap.mode;
+  const automatic=ap.mode==='HumanLike' && ap.auto_delay;
+  $('#autoDelayRow').hidden=ap.mode!=='HumanLike';
+  $('#autoDelay').setAttribute('aria-checked',String(ap.auto_delay));
+  $('#timeControl').hidden=!automatic;
+  $('#timeControl').textContent=ap.time_label;
+  $('#delay').hidden=!!automatic;
   $('#timingHelp').textContent=timingHelp[ap.mode];
   document.querySelectorAll('[data-rank]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.rank)===ap.rank));
   if (!$('#delay').matches(':active')) {
-    $('#delay').value=ap.delay;
+    $('#delay').value=ap.base_delay ?? ap.delay;
     $('#delay').oninput();
   }
-  $('#playNotice').textContent=ap.available?'':'Open a game with Reader 2.4.0 and resume analysis.';
+  $('#playNotice').textContent=finished?'Game over. Adjust settings for the next game.':
+    ap.available?'':'Open a game with Reader 2.4.1 and resume analysis.';
 }
 async function changePlay(command) {
   try {
@@ -628,6 +649,7 @@ async function changePlay(command) {
   }
 }
 $('#playToggle').onclick=()=>changePlay({Enabled:!current.autoplay.enabled});
+$('#autoDelay').onclick=()=>changePlay({AutoDelay:!current.autoplay.auto_delay});
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>changePlay({Mode:b.dataset.mode}));
 document.querySelectorAll('[data-rank]').forEach(b=>b.onclick=()=>changePlay({Rank:Number(b.dataset.rank)}));
 $('#delay').oninput=()=>{
@@ -637,7 +659,9 @@ $('#delay').oninput=()=>{
 };
 $('#delay').onchange=()=>changePlay({Delay:Number($('#delay').value)});
 function render(data) {
-  renderPlay(data.review?.outcome ? null : data.autoplay);
+  const finished = !!data.review?.outcome;
+  if (finished && !current.review?.outcome) selectPanel($('#analysisTab'));
+  renderPlay(data.autoplay, finished);
   const lines=data.review?.outcome ? [] : data.lines||[];
   if (!data.review?.outcome && !lines.length && data.best_move) lines.push({mv:data.best_move,eval:data.eval});
   if(current.fen!==data.fen || current.engine!==data.engine) selected=0;
@@ -687,7 +711,7 @@ $('#copy').onclick=async()=>{
   $('#copy').textContent='Copied';
   setTimeout(()=>$('#copy').textContent='Copy link with PIN',1500);
 };
-$('#scope').textContent=local?'Web Local · This device only':'Web LAN · Same network';
+$('#scope').textContent=(local?'Web Local · This device only':'Web LAN · Same network')+' · v__VERSION__';
 function connection(text,live=false) {
   $('#conn').textContent=text;
   $('#conn').classList.toggle('live',live);

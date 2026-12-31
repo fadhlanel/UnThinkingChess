@@ -297,7 +297,7 @@ pub struct HitBoxes {
     pub depth: RectF,
     pub fen: RectF,
     pub levels: [RectF; 11],
-    pub play: [RectF; 8],
+    pub play: [RectF; 9],
     pub adaptive: RectF,
     pub picker: RectF,
     pub pk_auto: RectF,
@@ -513,7 +513,7 @@ pub fn compute_hits(s: &UiState, fw: f32, sc: f32, fh: f32) -> HitBoxes {
         fen: RectF { x: pad + pw * 4.00 + p_gap * 4.0, y: pill_y, width: pw, height: pill_h },
         levels,
         play: [(0.,12.,294.), (0.,73.,94.), (100.,73.,94.), (200.,73.,94.),
-               (0.,133.,94.), (100.,133.,94.), (200.,133.,94.), (6.,196.,282.)]
+               (0.,133.,94.), (100.,133.,94.), (200.,133.,94.), (100.,166.,94.), (6.,196.,282.)]
             .map(|(x,y,w)| RectF { x:pad+x*sc, y:body_top+y*sc, width:w*sc, height:28.*sc }),
         adaptive: RectF { x: pad, y: pill_y2, width: 108.0 * sc, height: 20.0 * sc },
         picker: RectF { x: fw - pad - 179.0 * sc, y: pill_y2, width: 179.0 * sc, height: 20.0 * sc },
@@ -1323,13 +1323,25 @@ pub unsafe fn render_panel(
                 for (label,y) in [("Candidate move",49.),("Timing",109.),("Base delay",173.)] {
                     text(g,label,10.*sc,true,th.text_s,pad,body_top+y*sc,width,21.*sc,0);
                 }
-                text(g,&format!("{:.1} s",ap.delay as f32/10.),11.*sc,true,th.text_p,pad,body_top+173.*sc,width,21.*sc,2);
-                let track = b.play[7];
-                let mid = track.y + track.height/2.;
-                let knob = track.x + track.width * (ap.delay as f32 - 1.) / 29.;
-                line(g, th.border, 4.*sc, track.x, mid, track.x+track.width, mid);
-                line(g, th.accent, 4.*sc, track.x, mid, knob, mid);
-                fill_circle(g, th.accent_hi, knob-6.*sc, mid-6.*sc, 12.*sc, 12.*sc);
+                if ap.mode == crate::display::Timing::HumanLike {
+                    let rc = b.play[7];
+                    let action = Hit::Play(crate::display::Control::AutoDelay(!ap.auto_delay));
+                    let bg = if ap.auto_delay { th.on_bg } else if hover == action { th.btn_hov } else { th.btn };
+                    fill_rr(g, bg, rc.x, rc.y, rc.width, rc.height, 5.*sc);
+                    text(g, if ap.auto_delay { "Auto   ON" } else { "Auto   OFF" }, 11.*sc, true,
+                        if ap.auto_delay { th.accent_hi } else { th.text_p }, rc.x, rc.y, rc.width, rc.height, 1);
+                }
+                text(g,&format!("{:.1} s",ap.base_delay() as f32/10.),11.*sc,true,th.text_p,pad,body_top+173.*sc,width,21.*sc,2);
+                let track = b.play[8];
+                if ap.automatic() {
+                    text(g,&ap.time_label(),11.*sc,true,th.accent_hi,pad,track.y,width,track.height,0);
+                } else {
+                    let mid = track.y + track.height/2.;
+                    let knob = track.x + track.width * (ap.delay as f32 - 1.) / 29.;
+                    line(g, th.border, 4.*sc, track.x, mid, track.x+track.width, mid);
+                    line(g, th.accent, 4.*sc, track.x, mid, knob, mid);
+                    fill_circle(g, th.accent_hi, knob-6.*sc, mid-6.*sc, 12.*sc, 12.*sc);
+                }
                 text(g,ap.hint(),10.*sc,false,th.text_s,pad,body_top+225.*sc,width,18.*sc,0);
                 let status = if !ap.available { "Open a game and resume analysis" }
                     else if ap.enabled { "Running · Press Esc on the board to stop" } else { "Ready" };
