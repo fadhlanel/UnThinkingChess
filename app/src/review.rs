@@ -272,7 +272,6 @@ fn result(pos: &Position, me: Color, reported: &str) -> Option<(&'static str, &'
         "1-0" => Some((winner(Color::White), "White won")),
         "0-1" => Some((winner(Color::Black), "Black won")),
         "1/2-1/2" => Some(("draw", "Draw reported by site")),
-        "aborted" => Some(("aborted", "Game aborted")),
         "finished" => Some(("finished", "Result unavailable")),
         _ => None,
     }
@@ -397,6 +396,15 @@ impl Game {
     }
 
     fn update_result(&mut self, me: Color, report: &Report, changed: bool) {
+        // A draw placeholder may persist after the abort dialog closes.
+        if self.review.outcome == Some("aborted") { return; }
+        if report.score == "aborted" {
+            self.review.outcome = Some("aborted");
+            self.review.reason = "Game aborted";
+            self.review.notice = "";
+            self.review.delta = [None, None];
+            return;
+        }
         let repeated = self.repetitions >= 3;
         let automatic = self.repetitions >= 5 || (repeated && self.id.starts_with("Chess.com/"));
         let score = if report.clock_inferred && (self.review.outcome.is_some() || automatic) {
@@ -404,7 +412,7 @@ impl Game {
         } else {
             report.score.as_str()
         };
-        let site_final = matches!(score, "1-0" | "0-1" | "1/2-1/2" | "aborted");
+        let site_final = matches!(score, "1-0" | "0-1" | "1/2-1/2");
         let new_score = !score.is_empty() && score != self.last_score;
         if (changed && self.review.outcome.is_none()) || (new_score && (site_final || self.review.outcome.is_none())) {
             score.clone_into(&mut self.last_score);
@@ -441,7 +449,7 @@ impl Game {
         for (i, rating) in report.ratings.iter().copied().enumerate() {
             if self.review.outcome.is_none() {
                 self.initial_ratings[i] = self.initial_ratings[i].or(rating);
-            } else if self.review.outcome != Some("aborted") {
+            } else {
                 // A signed change from the site takes precedence. The same rating
                 // after the game can also mean it has not been updated yet.
                 if let Some(delta) = report.delta[i] {
@@ -635,9 +643,16 @@ mod tests {
         g.observe(&p,Color::White,"b",&Report::read(&msg),&e);
         assert_eq!(g.review.outcome,Some("loss"));
         assert_eq!(g.review.reason,"Resignation");
+        msg["gameResult"] = json!("1/2-1/2");
+        let draw = Report::read(&msg);
+        g.observe(&p,Color::Black,"c",&draw,&e);
+        assert_eq!(g.review.outcome,Some("draw"));
         g.observe(&p,Color::Black,"c",&Report::read(&json!({"gameResult":"aborted"})),&e);
+        g.observe(&p,Color::Black,"c",&draw,&e);
         assert_eq!(g.review.outcome,Some("aborted"));
         assert_eq!(g.review.delta,[None,None]);
+        g.observe(&p,Color::Black,"d",&Report::default(),&e);
+        assert_eq!(g.review.outcome,None);
     }
 
     #[test]

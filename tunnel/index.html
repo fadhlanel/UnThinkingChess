@@ -484,7 +484,7 @@ const categories = [
   ['good','✓','Good'], ['inaccuracy','?!','Inaccuracy'],
   ['mistake','?','Mistake'], ['blunder','??','Blunder']
 ];
-const results = {win:'You won', loss:'You lost', draw:'Draw', aborted:'Aborted', finished:'Game over'};
+const results = {win:'You won', loss:'You lost', draw:'Draw', aborted:'Game Aborted', finished:'Game over'};
 let showReview = true;
 try {showReview = localStorage.getItem('showMoveReview') !== 'off'} catch {}
 function renderReview(data) {
@@ -504,7 +504,7 @@ function renderReview(data) {
     $('#move').textContent = results[review.outcome] || 'Game over';
     $('#player').textContent = 'You played ' + data.my_color;
     $('#turn .side').classList.toggle('dark',data.my_color==='Black');
-    $('#status').textContent = review.reason;
+    $('#status').textContent = review.outcome === 'aborted' ? 'No rating change' : review.reason;
     $('.bar').hidden = true;
   }
   $('#total').textContent = review.total;

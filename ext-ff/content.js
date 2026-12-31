@@ -690,16 +690,21 @@
           sq && board.querySelector(".piece.bk."+sq) ? "Black" : "";
         parts.push(color ? color+" "+cause : cause);
       }
-      for (const dialog of document.querySelectorAll('[role="dialog"], dialog[open], wc-game-over-modal')) {
+      for (const dialog of document.querySelectorAll('[role="dialog"], dialog[open], wc-game-over-modal, [class*="game-aborted"], [data-cy="game-aborted"], [class*="modal-title"], [class*="modal-header"]')) {
         if (!dialog.getClientRects().length) continue;
         const body = dialog.innerText || "";
-        if (/\b(?:you (?:won|lost)|game abandoned|game over|anda (?:menang|kalah)|permainan ditinggalkan)\b/i.test(body)) parts.push(body);
+        if (/\b(?:you (?:won|lost)|game (?:abandoned|over|aborted)|aborted the game|anda (?:menang|kalah)|permainan (?:ditinggalkan|dibatalkan))\b/i.test(body)) parts.push(body);
       }
     }
     const text = parts.join(" ").toLowerCase().replace(/\s+/g, " ").trim();
     // A separate status line can give the reason while the header supplies
     // the score. Prefer an explicit draw (including timeout vs. no material).
     const scores = parts.map(t => parseResult(t, me));
+    // The move list can show a draw for a cancelled game.
+    if (scores.includes("aborted")) {
+      zeroClock = null;
+      return { gameResult: "aborted", gameReason: "", clockInferred: false };
+    }
     let score = scores.includes("1/2-1/2") ? "1/2-1/2" :
       moveListScore() || scores.find(s => s && s !== "finished") || parseResult(text, me);
     const zero = p => /^0+:00(?::00)?(?:[.,]0+)?$/.test(p.clock);
@@ -716,7 +721,7 @@
     const repeated = /\b(?:repetition|repetisi|pengulangan|perulangan)\b/.test(text);
     let reason = "", clockInferred = false;
     const abandoned = /\b(?:game (?:was )?abandoned|abandoned (?:the )?game|left the game|(?:white|black|you|opponent) abandoned|permainan ditinggalkan|meninggalkan permainan)\b/.test(text);
-    if (abandoned && score !== "aborted") {
+    if (abandoned) {
       reason = "abandoned";
       score ||= "finished";
     } else if (repeated && (!score || score === "finished" || score === "1/2-1/2") &&
